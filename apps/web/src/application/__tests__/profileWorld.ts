@@ -3,7 +3,9 @@
  *
  * SEAM ASSUMED (stub signatures the implementation must provide; `application/ProfileService.ts`):
  *
- *   export interface ProfileServiceDeps { session: Session; repo: Repository; clock: Clock; ids: IdGenerator }
+ *   export interface ProfileServiceDeps { session: Session; repo: Repository; clock: Clock; ids: IdGenerator; hasher: Hasher }
+ *   // `hasher` and `clock` are REQUIRED (T015: attempt payloadHash check, HLC future bound now + 24 h). The world passes
+ *   // a node:crypto sha256-hex Hasher and its own mutable clock object.
  *   export type Result<T = object> = ({ ok: true } & T) | { ok: false; reason: string };
  *   export interface ProfileService {
  *     start(): Promise<void>;                              // startup per data-model "Lifecycle": loads meta, picks/creates the active profile, state 'ready'
@@ -20,10 +22,11 @@
  * and in ports.ts:  DeviceMeta gains `readonly activeLocalProfileId?: string` (data-model "meta (changed)").
  * `list()` may be sync or async; the tests `await` it.
  */
+import { createHash } from 'node:crypto';
 import { openDB } from 'idb';
 import { memoryRepository, openIdbRepository } from '../../infrastructure/idb';
 import { createSession, type Session } from '../session';
-import type { Clock, DeviceMeta, IdGenerator, Repository, WriteOp } from '../ports';
+import type { Clock, DeviceMeta, Hasher, IdGenerator, Repository, WriteOp } from '../ports';
 import { createProfileService } from '../ProfileService';
 
 export type Meta = DeviceMeta & { activeLocalProfileId?: string };
@@ -61,7 +64,7 @@ export interface World {
   meta(): Meta;
 }
 
-export async function makeWorld(kind: Kind, opts: { dbName?: string; idBase?: number; raw?: Repository } = {}): Promise<World> {
+export async function makeWorld(kind: Kind, opts: { dbName?: string; idBase?: number; raw?: Repository; hasher?: Hasher; builtInPackIds?: readonly string[] } = {}): Promise<World> {
   const name = opts.dbName ?? dbName();
   const raw = opts.raw ?? (kind === 'idb' ? await openIdbRepository(name) : memoryRepository());
   const writes: World['writes'] = [];
@@ -78,8 +81,9 @@ export async function makeWorld(kind: Kind, opts: { dbName?: string; idBase?: nu
   };
   const clock = { t: T0, now() { return this.t; } };
   const ids = makeIds(opts.idBase);
+  const hasher: Hasher = opts.hasher ?? { sha256Hex: async (t) => createHash('sha256').update(t, 'utf8').digest('hex') };
   const session = createSession({ repo, clock, ids, meta: { deviceId: 'dev-1', writerIds: {}, hlc: { wall: 0, counter: 0 } } });
-  const svc = createProfileService({ session, repo, ids });
+  const svc = createProfileService({ session, repo, ids, clock, hasher, builtInPackIds: opts.builtInPackIds ?? ['general-theory'] });
   return { kind, name, repo, raw, session, svc, writes, purges, events, clock, advance: (ms = 1000) => { clock.t += ms; }, meta: () => session.getMeta() as Meta };
 }
 

@@ -1,7 +1,14 @@
-import { parseHlc } from '../domain/hlc';
+import { payloadOf } from '../domain/canonicalJson';
+import { buildProfileExportV2, hlcsOf, parseProfileFile, type ProfileExportV2 } from '../domain/exportFormat';
+import { FUTURE_BOUND_MS, hlcReceive, parseHlc } from '../domain/hlc';
+import { mergeAttempt, mergeCompletion, mergeInstrument, type MergeResult } from '../domain/merge';
 import { migrateSettings } from '../domain/migrate';
+import { restoreApply, type Mergeable } from '../domain/personal/pathMerge';
+import { copyProfileFile, restoreOnboarding, restoreSettings } from '../domain/profileImport';
 import { localProfileSchema, type AttemptRecord, type Common, type LocalProfileRecord } from '../domain/records';
-import { RECORD_STORES, type DeviceMeta, type IdGenerator, type ProfileData, type Repository, type StoreName, type WriteOp } from './ports';
+import {
+  RECORD_STORES, type Clock, type DeviceMeta, type Hasher, type IdGenerator, type ProfileData, type Repository, type StoreName, type WriteOp,
+} from './ports';
 import { DEFAULT_PROFILE_NAME, newProfile, newSettingsRecord } from './profileDefaults';
 import type { Session } from './session';
 
@@ -12,6 +19,12 @@ export interface ProfileServiceDeps {
   readonly session: Session;
   readonly repo: Repository;
   readonly ids: IdGenerator;
+  /** Attempt checksums on import (001 data-model §4, kept by 016 data-model §4). */
+  readonly hasher: Hasher;
+  /** The HLC future bound and receive rule on import (data-model §4 step 1). */
+  readonly clock: Clock;
+  /** Built-in pack ids from the compiled content, injected at the composition root (architecture T016 r1 #1). */
+  readonly builtInPackIds: readonly string[];
   /** Runs on every profile load (the 001 v0.1 attempt migration), so there is one load path (R13). */
   readonly loadAttempts?: (stored: readonly AttemptRecord[]) => Promise<readonly AttemptRecord[]>;
 }
@@ -32,6 +45,36 @@ export interface ProfileService {
   delete(id: string): Promise<Result<{ activeId: string }>>;
   /** Removes every record of the profile from every store and meta (FR-003, SC-009). */
   erase(id: string): Promise<Result<{ activeId: string }>>;
+  /** Profile export v2 (FR-004): read-only, after every queued save has landed. */
+  exportProfile(id: string): Promise<Result<{ file: ProfileExportV2; text: string }>>;
+  /** What an import would do, in counts by kind; writes nothing (FR-004, 001 FR-066a). */
+  previewImport(text: string, mode: ImportMode, opts?: ImportOptions): Promise<Result<{ preview: ProfileImportPreview }>>;
+  /** Imports a profile file in ONE repository transaction (FR-004, FR-020); any failure changes nothing. */
+  applyImport(text: string, mode: ImportMode, opts?: ImportOptions): Promise<Result<{ profileId: string }>>;
+  /** Drops the cached file (text and parsed data), e.g. when the user cancels a preview (T016 gates). */
+  discardImportCache(): void;
+}
+
+/** data-model §3: restore (the profile is on this device), create (unknown id, file ids kept), copy (new ids). */
+/** 'same' ("keep it as the same profile", T016) resolves to restore when the profile is on this device, else create. */
+export type ImportMode = 'restore' | 'create' | 'copy' | 'same';
+export type ResolvedImportMode = Exclude<ImportMode, 'same'>;
+/** 001 FR-043 "Apply settings from this file", off by default (spec Clarifications 2026-12-17). */
+export interface ImportOptions {
+  readonly applySettings?: boolean;
+}
+export type ImportChange = 'added' | 'restored' | 'updated' | 'hidden' | 'unchanged';
+/** Record kinds in plain words (contract "Preview counts"). */
+export type ProfileImportKind =
+  | 'profile' | 'settings' | 'instruments' | 'attempts' | 'lesson progress' | 'gear' | 'onboarding answers' | 'paths' | 'path steps' | 'packs';
+export interface ProfileImportPreview {
+  readonly mode: ResolvedImportMode;
+  /** Whether the file carries settings ("Apply settings from this file" is shown only then). */
+  readonly hasSettings: boolean;
+  /** Whether "Apply settings from this file" is a real choice: the file has settings and the mode is restore or copy. */
+  readonly settingsChoice: boolean;
+  readonly counts: Record<ImportChange, number>;
+  readonly byKind: Record<ImportChange, Record<ProfileImportKind, number>>;
 }
 
 const fail = (reason: string) => ({ ok: false, reason }) as const;
@@ -87,12 +130,60 @@ function withActive(m: DeviceMeta, id: string | undefined): DeviceMeta {
   return id === undefined ? rest : { ...rest, activeLocalProfileId: id };
 }
 
+const KIND_OF: Record<StoreName, ProfileImportKind> = {
+  localProfiles: 'profile', profileSettings: 'settings', instruments: 'instruments', attempts: 'attempts', lessonCompletion: 'lesson progress',
+  gear: 'gear', onboarding: 'onboarding answers', paths: 'paths', pathItems: 'path steps', packs: 'packs',
+};
+/** Attempt checksums hashed concurrently per batch (security-reviewer T014-T015 r1 MAJOR 2). */
+const HASH_BATCH = 2000;
+const DRY_ID = '00000000-0000-4000-8000-000000000000';
+const CHANGES: readonly ImportChange[] =['added', 'restored', 'updated', 'hidden', 'unchanged'];
+
+/** Every record of a file as write ops, the profile record first (create and copy modes). */
+function fileOps(d: ProfileExportV2): WriteOp[] {
+  const ops: WriteOp[] = [{ store: 'localProfiles', record: d.localProfile }];
+  if (d.profileSettings) ops.push({ store: 'profileSettings', record: d.profileSettings });
+  for (const record of d.instruments) ops.push({ store: 'instruments', record });
+  for (const record of d.attempts) ops.push({ store: 'attempts', record });
+  for (const record of d.lessonCompletion) ops.push({ store: 'lessonCompletion', record });
+  for (const record of d.gear) ops.push({ store: 'gear', record });
+  for (const record of d.onboarding) ops.push({ store: 'onboarding', record });
+  for (const record of d.paths) ops.push({ store: 'paths', record });
+  for (const record of d.pathItems) ops.push({ store: 'pathItems', record });
+  for (const record of d.packs) ops.push({ store: 'packs', record });
+  return ops;
+}
+
+/** R3 restoreApply as a counted merge result (gear, paths, path items, packs, the profile record). */
+/** A merge result that may also write without a visible change (a newer tombstone over a tombstone). */
+type Counted<T> = MergeResult<T> | { kind: 'write'; record: T; change: 'unchanged' };
+
+function viaRestore<T extends Mergeable>(local: T | undefined, incoming: T, stamp: () => string): Counted<T> {
+  // FR-066a (6): an incoming tombstone with no local copy hides nothing: not written, not counted.
+  if (!local) return incoming.deleted ? { kind: 'keep' } : { kind: 'write', record: incoming, change: 'added' };
+  const r = restoreApply(local, incoming, stamp);
+  // Both hidden: nothing the user can see changes (code-reviewer T014-T015 r1 #7).
+  if (r === local) return { kind: 'keep' };
+  if (local.deleted && r.deleted) return { kind: 'write', record: r, change: 'unchanged' };
+  const change = local.deleted && !r.deleted ? 'restored' : !local.deleted && r.deleted ? 'hidden' : 'updated';
+  return { kind: 'write', record: r, change };
+}
+
+interface ImportPlan { ops: WriteOp[]; tally: [ImportChange, ProfileImportKind][] }
+
 /**
  * Local profiles (016 US1, T012/T013). Sits on the shared Session (R13), so every action is one
  * ordered commit and stamps stay monotonic across profiles.
  */
-export function createProfileService({ session, repo, ids, loadAttempts }: ProfileServiceDeps): ProfileService {
+export function createProfileService({ session, repo, ids, hasher, clock, builtInPackIds, loadAttempts }: ProfileServiceDeps): ProfileService {
   const live = async () => (await repo.listProfiles()).filter((p) => !p.deleted);
+
+  /**
+   * The last file checked and its result: a preview followed by an apply of the same text parses and
+   * hashes once (security r1 MAJOR 2). Only a successful check is kept; the device-dependent HLC bound
+   * is re-checked on every call because the clock moves.
+   */
+  let lastChecked: { text: string; data: ProfileExportV2 } | undefined;
 
   /** Replaces the whole profile view at once, so no state ever mixes two profiles (SC-001). */
   async function loadInto(profile: LocalProfileRecord): Promise<void> {
@@ -212,6 +303,7 @@ export function createProfileService({ session, repo, ids, loadAttempts }: Profi
     },
 
     async delete(id) {
+      lastChecked = undefined; // an imported file's contents never outlive a delete (code-reviewer r2 #2)
       let refused: string | undefined;
       let next: LocalProfileRecord | undefined;
       try {
@@ -261,6 +353,7 @@ export function createProfileService({ session, repo, ids, loadAttempts }: Profi
     },
 
     async erase(id) {
+      lastChecked = undefined; // nor an erase (SC-009 spirit)
       const p = (await repo.listProfiles()).find((x) => x.id === id);
       if (!p) return fail('That profile isn’t on this device.');
       let wasActive = false;
@@ -291,5 +384,250 @@ export function createProfileService({ session, repo, ids, loadAttempts }: Profi
       if (!res.ok) clearView();
       return res.ok ? res : fail('The profile was erased, but another one couldn’t be opened. Reload to continue.');
     },
+
+    async exportProfile(id) {
+      try {
+        // In the queue, so every save made before the export is in the file.
+        return await session.commit(async (): Promise<Result<{ file: ProfileExportV2; text: string }>> => {
+          const p = (await live()).find((x) => x.id === id);
+          if (!p || !session.getMeta().writerIds[id]) return fail('That profile isn’t on this device.');
+          const data = await repo.loadProfile(id);
+          if (!data) return fail('That profile isn’t on this device.');
+          const file = buildProfileExportV2(data, session.stamp(id));
+          return { ok: true, file, text: JSON.stringify(file) };
+        });
+      } catch {
+        return fail('Couldn’t export the profile. Try again.');
+      }
+    },
+
+    async previewImport(text, asked, opts = {}) {
+      try {
+        const checked = await checkFile(text);
+        if (!checked.ok) return checked;
+        const data = checked.data;
+        return await session.commit(async (): Promise<Result<{ preview: ProfileImportPreview }>> => {
+          const mode = await resolveMode(asked, data);
+          const pid = mode === 'copy' ? '' : data.localProfile.id;
+          // A dry run: placeholder stamps, no meta change, no ids drawn.
+          const planned = await plan(data, mode, pid, () => data.exportedAt, true, !!opts.applySettings);
+          if (!planned.ok) return planned;
+          return { ok: true, preview: tallyOf(mode, planned.tally, !!data.profileSettings) };
+        });
+      } catch {
+        return fail('The file couldn’t be read as a FretSense export. Nothing was changed.');
+      }
+    },
+
+    async applyImport(text, asked, opts = {}) {
+      let checked: Result<{ data: ProfileExportV2 }>;
+      try {
+        checked = await checkFile(text);
+      } catch {
+        return fail('The file couldn’t be read as a FretSense export. Nothing was changed.');
+      }
+      if (!checked.ok) return checked;
+      const data = checked.data;
+      let result: Result<{ profileId: string }>;
+      try {
+        result = await session.commit(async (): Promise<Result<{ profileId: string }>> => {
+          const mode = await resolveMode(asked, data);
+          const before = session.getMeta();
+          // Research R5 receive rule first, so any fresh stamp sorts after everything in the file.
+          let m = before;
+          for (const h of hlcsOf(data)) m = { ...m, hlc: hlcReceive(m.hlc, h, clock.now()) ?? m.hlc };
+          const pid = mode === 'copy' ? ids.uuid() : data.localProfile.id;
+          // create and copy: a new writer id (FR-020); restore keeps the profile's own, or adds one.
+          if (mode !== 'restore' || !m.writerIds[pid]) m = { ...m, writerIds: { ...m.writerIds, [pid]: ids.uuid() } };
+          session.setMeta(m);
+          try {
+            const planned = await plan(data, mode, pid, () => session.stamp(pid), false, !!opts.applySettings);
+            if (!planned.ok) {
+              session.setMeta(before);
+              return planned;
+            }
+            await repo.write(planned.ops, session.getMeta());
+          } catch (e) {
+            session.setMeta(before);
+            throw e;
+          }
+          // Committed: nothing below may turn this into "Nothing was changed" (code-reviewer T014-T015 r1 #2).
+          lastChecked = undefined; // the file's contents don't outlive the import (code-reviewer r2 #2)
+          if (mode === 'restore') {
+            // Reloaded inside the queue, so no queued action interleaves with the new view (r1 #3).
+            try {
+              session.reopenProfile(pid);
+              if (session.getState().profile?.id === pid) {
+                const p = (await repo.listProfiles()).find((x) => x.id === pid);
+                if (p) await loadInto(p);
+              }
+            } catch {
+              session.set({ error: 'The file was imported, but the profile couldn’t be reloaded. Reload the page to see it.' });
+            }
+          }
+          return { ok: true, profileId: pid };
+        });
+      } catch {
+        return fail('Couldn’t import the file. Nothing was changed. Try again.');
+      }
+      return result;
+    },
+
+    discardImportCache() {
+      lastChecked = undefined;
+    },
   };
+
+  /**
+   * Hashes many payloads in batches: each batch runs concurrently (Web Crypto works off the main
+   * thread) and the event loop gets a turn between batches, so a 200,000-attempt file doesn't freeze
+   * the page (security-reviewer T014-T015 r1 MAJOR 2).
+   */
+  async function hashAll(payloads: readonly string[]): Promise<string[]> {
+    const out: string[] = [];
+    for (let i = 0; i < payloads.length; i += HASH_BATCH) {
+      out.push(...(await Promise.all(payloads.slice(i, i + HASH_BATCH).map((p) => hasher.sha256Hex(p)))));
+      if (i + HASH_BATCH < payloads.length) await new Promise<void>((r) => setTimeout(r, 0));
+    }
+    return out;
+  }
+
+  /** 'same' → restore when the file's profile is on this device (live or deleted), else create (T016). */
+  async function resolveMode(asked: ImportMode, d: ProfileExportV2): Promise<ResolvedImportMode> {
+    if (asked !== 'same') return asked;
+    return (await repo.listProfiles()).some((p) => p.id === d.localProfile.id) ? 'restore' : 'create';
+  }
+
+  /** Parse, then the checks that need the device: the HLC future bound and every attempt checksum. */
+  async function checkFile(text: string): Promise<Result<{ data: ProfileExportV2 }>> {
+    const now = clock.now();
+    const withinBound = (d: ProfileExportV2) =>
+      hlcsOf(d).every((h) => {
+        const p = parseHlc(h);
+        return !!p && p.wall <= now + FUTURE_BOUND_MS;
+      });
+    if (lastChecked && lastChecked.text === text) {
+      return withinBound(lastChecked.data) ? { ok: true, data: lastChecked.data } : fail('The file has timestamps from the future. Check the device clock.');
+    }
+    lastChecked = undefined;
+    const r = await checkFileUncached(text, withinBound);
+    if (r.ok) lastChecked = { text, data: r.data };
+    return r;
+  }
+
+  async function checkFileUncached(text: string, withinBound: (d: ProfileExportV2) => boolean): Promise<Result<{ data: ProfileExportV2 }>> {
+    const parsed = parseProfileFile(text, builtInPackIds);
+    if (!parsed.ok) return parsed;
+    const data = parsed.data;
+    if (!withinBound(data)) return fail('The file has timestamps from the future. Check the device clock.');
+    // T093a: a migrated v0.1 attempt must match its ORIGINAL checksum; then it gets the hash of its migrated payload.
+    const originals = await hashAll(parsed.migrated.map((x) => x.originalPayload));
+    for (const [n, x] of parsed.migrated.entries()) {
+      if (originals[n] !== x.originalHash) return fail(`Attempt ${x.index + 1} in the file is damaged (its checksum doesn’t match).`);
+    }
+    const migratedAt = new Set(parsed.migrated.map((x) => x.index));
+    const hashes = await hashAll(data.attempts.map(({ payloadHash: _h, ...rest }) => payloadOf(rest)));
+    const attempts: AttemptRecord[] = [];
+    for (const [i, a] of data.attempts.entries()) {
+      if (migratedAt.has(i)) attempts.push({ ...a, payloadHash: hashes[i]! });
+      else if (hashes[i] !== a.payloadHash) return fail(`Attempt ${i + 1} in the file is damaged (its checksum doesn’t match).`);
+      else attempts.push(a);
+    }
+    return { ok: true, data: { ...data, attempts } };
+  }
+
+  /** Ids already used by another profile on this device, in any store (FR-020, research R6). */
+  async function clashes(d: ProfileExportV2, pid: string): Promise<boolean> {
+    const byStore: [StoreName, string[]][] = [
+      ['localProfiles', [pid]], ['profileSettings', d.profileSettings ? [d.profileSettings.id] : []],
+      ['instruments', d.instruments.map((x) => x.id)], ['attempts', d.attempts.map((x) => x.id)],
+      ['lessonCompletion', d.lessonCompletion.map((x) => x.id)], ['gear', d.gear.map((x) => x.id)],
+      ['onboarding', d.onboarding.map((x) => x.id)], ['paths', d.paths.map((x) => x.id)],
+      ['pathItems', d.pathItems.map((x) => x.id)], ['packs', d.packs.map((x) => x.id)],
+    ];
+    for (const [store, list] of byStore) if (list.length && (await repo.findForeignIds(store, list, pid)).length) return true;
+    return false;
+  }
+
+  /** The writes an import makes, and what each one counts as. Reads only; `dry` draws no ids or stamps. */
+  async function plan(d: ProfileExportV2, mode: ResolvedImportMode, pid: string, stamp: () => string, dry: boolean, applySettings: boolean): Promise<Result<ImportPlan>> {
+    const added = (ops: WriteOp[]): ImportPlan => ({ ops, tally: ops.map((op) => ['added', KIND_OF[op.store]] as [ImportChange, ProfileImportKind]) });
+    const withSettings = (ops: WriteOp[]) => {
+      // A file without settings still gives the profile its own (stamped by its writer).
+      if (!dry && !ops.some((op) => op.store === 'profileSettings')) ops.push({ store: 'profileSettings', record: newSettingsRecord(session.common(pid)) });
+      return ops;
+    };
+    if (mode === 'copy') {
+      // Dry run: placeholder ids and writer, so the counts match what apply writes (dropped records uncounted).
+      if (dry) return { ok: true, ...added(fileOps(copyProfileFile(d, () => DRY_ID, DRY_ID, DRY_ID, applySettings))) };
+      const writer = session.getMeta().writerIds[pid];
+      if (!writer) throw new Error('copy: no writer id');
+      const c = copyProfileFile(d, () => ids.uuid(), pid, writer, applySettings);
+      // payloadHash covers id and owner, so re-keyed attempts get a fresh hash.
+      const fresh = await hashAll(c.attempts.map(({ payloadHash: _old, ...rest }) => payloadOf(rest)));
+      const attempts: AttemptRecord[] = c.attempts.map((a, i) => ({ ...a, payloadHash: fresh[i]! }));
+      return { ok: true, ...added(withSettings(fileOps({ ...c, attempts }))) };
+    }
+    const existing = (await repo.listProfiles()).find((x) => x.id === pid);
+    if (mode === 'create') {
+      if (existing) return fail('This profile is already on this device. Restore it, or import it as a new profile.');
+      if (await clashes(d, pid)) return fail('This file’s records clash with another profile; import it as a new profile.');
+      return { ok: true, ...added(withSettings(fileOps(d))) };
+    }
+    // restore
+    if (!existing) return fail('This profile isn’t on this device, so there’s nothing to restore. Import it as a new profile instead.');
+    if (await clashes(d, pid)) return fail('Import stopped: some records in this file belong to another profile on this device. Nothing was changed.');
+    const local = await repo.loadProfile(pid);
+    const ops: WriteOp[] = [];
+    const tally: ImportPlan['tally'] = [];
+    const add = <S extends StoreName>(store: S, hadLocal: boolean, r: Counted<WriteOp['record']>): string | undefined => {
+      if (r.kind === 'conflict') return `Import stopped: ${r.reason}. Nothing was changed.`;
+      if (r.kind === 'write') {
+        ops.push({ store, record: r.record } as WriteOp);
+        tally.push([r.change, KIND_OF[store]]);
+      } else if (hadLocal) tally.push(['unchanged', KIND_OF[store]]);
+      return undefined;
+    };
+    const byId = <T extends { id: string }>(xs: readonly T[] | undefined) => new Map((xs ?? []).map((x) => [x.id, x]));
+    const problems: (string | undefined)[] = [];
+    problems.push(add('localProfiles', true, viaRestore(existing, d.localProfile, stamp)));
+    if (d.profileSettings) {
+      const ls = local?.settings;
+      // "Apply settings from this file" off: no file value is written (spec Clarifications 2026-12-17).
+      const r: MergeResult<WriteOp['record']> = ls ? restoreSettings(ls, d.profileSettings, stamp, applySettings)
+        : applySettings ? { kind: 'write', record: d.profileSettings, change: 'added' } : { kind: 'keep' };
+      problems.push(add('profileSettings', !!ls, r));
+    }
+    const li = byId(local?.instruments);
+    for (const x of d.instruments) problems.push(add('instruments', li.has(x.id), mergeInstrument(li.get(x.id), x, stamp)));
+    const la = byId(local?.attempts);
+    for (const x of d.attempts) problems.push(add('attempts', la.has(x.id), mergeAttempt(la.get(x.id), x, stamp)));
+    // Completion merges by its natural key (lesson); an id used here for another lesson is a clash (001 r2 N1).
+    const lc = local?.completion ?? [];
+    for (const x of d.lessonCompletion) {
+      if (lc.some((c) => c.id === x.id && c.lessonId !== x.lessonId)) return fail('Import stopped: a progress record in the file clashes with one on this device. Nothing was changed.');
+      const mine = lc.find((c) => c.lessonId === x.lessonId);
+      problems.push(add('lessonCompletion', !!mine, mergeCompletion(mine, x)));
+    }
+    for (const x of d.onboarding) problems.push(add('onboarding', !!local?.onboarding, restoreOnboarding(local?.onboarding, x, stamp)));
+    const stores = [['gear', d.gear, local?.gear], ['paths', d.paths, local?.paths], ['pathItems', d.pathItems, local?.pathItems], ['packs', d.packs, local?.packs]] as const;
+    for (const [store, incoming, mineList] of stores) {
+      const m = byId<Mergeable>(mineList);
+      for (const x of incoming as readonly Mergeable[]) problems.push(add(store, m.has(x.id), viaRestore(m.get(x.id), x, stamp) as Counted<WriteOp['record']>));
+    }
+    const problem = problems.find((p) => p !== undefined);
+    if (problem) return fail(problem);
+    return { ok: true, ops, tally };
+  }
+
+  function tallyOf(mode: ResolvedImportMode, tally: ImportPlan['tally'], hasSettings: boolean): ProfileImportPreview {
+    const kinds = Object.values(KIND_OF);
+    const counts = Object.fromEntries(CHANGES.map((c) => [c, 0])) as Record<ImportChange, number>;
+    const byKind = Object.fromEntries(CHANGES.map((c) => [c, Object.fromEntries(kinds.map((k) => [k, 0]))])) as ProfileImportPreview['byKind'];
+    for (const [c, k] of tally) {
+      counts[c]++;
+      byKind[c][k]++;
+    }
+    return { mode, hasSettings, settingsChoice: hasSettings && mode !== 'create', counts, byKind };
+  }
 }

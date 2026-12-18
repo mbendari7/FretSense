@@ -8,6 +8,10 @@ import { isDbOpenError, memoryRepository, openIdbRepository } from './infrastruc
 import { cryptoIds, requestPersistentStorage, subtleHasher, systemClock } from './infrastructure/platform';
 import { AppContext } from './ui/hooks';
 import { App } from './ui/App';
+import content from 'virtual:fretsense-content';
+
+/** Built-in curriculum packs from the compiled content (016 T016: injected once, here). */
+const builtInPackIds = content.packs.map((p) => p.id);
 
 /** Composition root: the only module that imports every layer (research R11). */
 async function start() {
@@ -21,11 +25,11 @@ async function start() {
     if (isDbOpenError(e) && e.kind === 'version') return showNotice(e.message, true);
     repo = memoryRepository();
   }
-  const app = new FretSenseApp(repo, systemClock, cryptoIds, subtleHasher);
+  const app = new FretSenseApp(repo, systemClock, cryptoIds, subtleHasher, builtInPackIds);
   try {
     await app.bootstrap();
   } catch {
-    const fallback = new FretSenseApp(memoryRepository(), systemClock, cryptoIds, subtleHasher);
+    const fallback = new FretSenseApp(memoryRepository(), systemClock, cryptoIds, subtleHasher, builtInPackIds);
     await fallback.bootstrap();
     return render(fallback);
   }

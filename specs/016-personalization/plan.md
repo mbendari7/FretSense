@@ -22,7 +22,7 @@ Everything stays offline and on the device.
 content pipeline (ADR-0009) compiles `content/goals.yaml`
 **Storage**: IndexedDB `fretsense` **v2**, additive migration (research R2; data-model §2)
 **Testing**: Vitest + fast-check (domain: order keys, merge laws, path generation), fake-indexeddb
-repository tests, Testing Library + jest-axe (screens), Playwright E2E when the 001 E2E harness lands
+repository tests, Testing Library + axe-core via `ui/__tests__/axe.ts` (screens; ADR-0015, Proposed), Playwright E2E when the 001 E2E harness lands
 **Target Platform**: the 001 PWA targets
 **Project Type**: web application (existing `apps/web`)
 **Performance Goals**: profile switch < 1 s p95; reorder, path/pack switch and save < 100 ms p95;

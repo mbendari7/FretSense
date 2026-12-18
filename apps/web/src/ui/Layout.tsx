@@ -39,6 +39,7 @@ export function Layout() {
         </NavLink>
         <nav className="topnav" aria-label="Secondary">
           <NavLink to="/gear/instruments">My Gear</NavLink>
+          <NavLink to="/profiles">Profiles</NavLink>
           <NavLink to="/settings">Settings</NavLink>
         </nav>
       </header>

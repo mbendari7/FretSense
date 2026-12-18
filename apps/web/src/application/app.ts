@@ -11,7 +11,7 @@ import type {
 } from '../domain/records';
 import type { Clock, DeviceMeta, Hasher, IdGenerator, Repository, WriteOp } from './ports';
 import { createSession, type AppState, type Session } from './session';
-import { newSettingsRecord } from './profileDefaults';
+import { DEFAULT_SETTINGS, newSettingsRecord } from './profileDefaults';
 import { createProfileService, type ProfileService } from './ProfileService';
 
 export { DEFAULT_SETTINGS } from './profileDefaults';
@@ -59,9 +59,14 @@ export class FretSenseApp {
     private readonly clock: Clock,
     private readonly ids: IdGenerator,
     private readonly hasher: Hasher,
+    /**
+     * Built-in pack ids from the compiled content; main.tsx (the composition root) passes them. Left out
+     * (tests), only the default pack of new settings is built in (architecture T016 r1 #1).
+     */
+    builtInPackIds: readonly string[] = [DEFAULT_SETTINGS.activePackId],
   ) {
     this.session = createSession({ repo, clock, ids, meta: { deviceId: '', writerIds: {}, hlc: { wall: 0, counter: 0 } } });
-    this.profiles = createProfileService({ session: this.session, repo, ids, loadAttempts: (a) => this.migrateStored(a) });
+    this.profiles = createProfileService({ session: this.session, repo, ids, hasher, clock, builtInPackIds, loadAttempts: (a) => this.migrateStored(a) });
   }
 
   /** Local profiles (016 US1) on this app's session: one startup and one load path. */

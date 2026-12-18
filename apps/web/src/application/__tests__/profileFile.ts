@@ -23,11 +23,16 @@
  *    type ImportMode = 'restore' | 'create' | 'copy'
  *    type ProfileImportPreview = { mode: ImportMode; counts: Record<'added'|'restored'|'updated'|'hidden'|'unchanged', number>;
  *        byKind: Record<same five keys, Record<'paths'|'path steps'|'packs'|'gear'|'onboarding answers'|..., number>> }
+ *
+ *  Attempt payloadHash (data-model §4): fixtures carry REAL hashes (withHash). ProfileService (not the pure parser) verifies them
+ *  with its `hasher` dep and checks HLCs against its `clock` dep (now + 24 h).
  */
+import { createHash } from 'node:crypto';
 import { expect } from 'vitest';
 import { presetById } from '@fretsense/theory';
 import { hasUnsafeChars, HLC_PATTERN } from '../../domain/records';
 import { MAX_IMPORT_BYTES } from '../../domain/exportFormat';
+import { payloadOf } from '../../domain/canonicalJson';
 import type { World } from './profileWorld';
 
 export const FILE_WRITER = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -38,6 +43,14 @@ const WALL = Date.UTC(2026, 10, 22, 12, 0, 0, 0);
 /** File-side ids: a namespace the test worlds' own id generator (00000000-...) never produces. */
 export const uid = (n: number) => `10000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
 export const fileHlc = (sec = 0, writer = FILE_WRITER) => `${new Date(WALL + sec * 1000).toISOString()}-0000-${writer}`;
+
+/** sha256 hex of utf8 text: node:crypto, independent of the app's Hasher adapter. */
+export const sha256Hex = (t: string) => createHash('sha256').update(t, 'utf8').digest('hex');
+/** The attempt with a correct payloadHash (sha256 of payloadOf(attempt without payloadHash), data-model §4). Re-call after ANY payload edit. */
+export const withHash = <T extends Record<string, unknown>>(a: T): T => {
+  const { payloadHash: _h, ...rest } = a;
+  return { ...a, payloadHash: sha256Hex(payloadOf(rest)) };
+};
 
 const guitar = () => JSON.parse(JSON.stringify(presetById('guitar6-standard')!.profile));
 type Rec = Record<string, unknown>;
@@ -55,12 +68,12 @@ export function validFileV2(pid = FILE_PID): File {
     exportedAt: fileHlc(60),
     localProfile: { ...common(pid, pid), displayName: 'Imported Ivy' },
     instruments: [{ ...c(0x10), name: 'Strat', profile: g }],
-    attempts: [{
+    attempts: [withHash({
       ...c(0x20), drillType: 'note-finding', instrumentId: uid(0x10), geometryId: g.geometryId, modality: 'tap',
       prompt: { drillType: 'note-finding', pitchClass: 7, string: 6, midi: null }, answer: [{ string: 6, fret: 3 }],
       outcome: 'correct', responseMs: 812, timestamp: '2026-11-22T12:00:00.000Z', lessonId: null, drillId: null,
-      itemKey: `nf|${g.geometryId}|6|7`, payloadHash: 'ab'.repeat(32),
-    }],
+      itemKey: `nf|${g.geometryId}|6|7`,
+    })],
     lessonCompletion: [{ ...c(0x30), lessonId: 'notes-on-the-neck', stages: { read: fileHlc(1) } }],
     profileSettings: {
       ...c(0x40, 5), schemaVersion: 2,
@@ -179,6 +192,13 @@ export function hostileFixtures(): { name: string; text: string }[] {
     t('more than 100 packs', mutate((f) => { f.packs = Array.from({ length: 101 }, (_, i) => ({ ...common(uid(0x3000 + i)), packId: `p${i}`, title: `P${i}`, sections: [] })); })),
     t('more than 1 onboarding record', mutate((f) => { f.onboarding.push({ ...f.onboarding[0], id: uid(0x59) }); })),
     t('more than 50 instruments', mutate((f) => { f.instruments = Array.from({ length: 51 }, (_, i) => ({ ...common(uid(0x4000 + i)), name: `I${i}`, profile: guitar() })); f.attempts = []; f.onboarding[0].instrumentIds = [uid(0x4000)]; f.profileSettings.activeInstrumentId = uid(0x4000); })),
+    t('attempt instrumentId names an instrument that is not in the file', mutate((f) => { f.attempts[0] = withHash({ ...f.attempts[0], instrumentId: uid(0x998) }); })),
+    t('deleted profile record', mutate((f) => { f.localProfile.deleted = true; f.localProfile.deletedBy = 'user'; })),
+    t('settings activeInstrumentId is dangling', mutate((f) => { f.profileSettings.activeInstrumentId = uid(0x998); })),
+    t('settings activeInstrumentId names a foreign id that is not in the file', mutate((f) => { f.profileSettings.activeInstrumentId = uid(0x997); })),
+    t('settings activePackId names a pack that is in the file but deleted', mutate((f) => { f.profileSettings.activePackId = 'my-pack'; f.packs[0].deleted = true; f.packs[0].deletedBy = 'user'; })),
+    t('duplicate lessonCompletion records for one lessonId', mutate((f) => { f.lessonCompletion.push({ ...f.lessonCompletion[0], id: uid(0x31) }); })),
+    t('instrument stringCount disagrees with its tuning length', mutate((f) => { f.instruments[0].profile.stringCount = f.instruments[0].profile.tuning.length + 1; })),
   ];
   for (const [i, key] of ['0', '', 'ab cd', 'x'.repeat(25), 'abc0', 'é'].entries()) {
     list.push(t(`bad OrderKey #${i + 1} (${JSON.stringify(key).slice(0, 30)})`, mutate((f) => { f.pathItems[0].orderKey = key; })));
@@ -194,12 +214,11 @@ export function hostileFixtures(): { name: string; text: string }[] {
 export async function seedValid(w: World, pid: string, tag: string) {
   const c = () => w.session.common(pid);
   const inst = { ...c(), name: `Inst-${tag}`, profile: guitar() };
-  const att = {
+  const att = withHash({
     ...c(), drillType: 'note-finding', instrumentId: inst.id, geometryId: inst.profile.geometryId, modality: 'tap',
     prompt: { drillType: 'note-finding', pitchClass: 7, string: 6, midi: null }, answer: [{ string: 6, fret: 3 }], outcome: 'correct',
     responseMs: 500, timestamp: '2026-11-22T12:00:00.000Z', lessonId: null, drillId: null, itemKey: `nf|${inst.profile.geometryId}|6|7`,
-    payloadHash: (tag.charCodeAt(0) % 16).toString(16).repeat(64),
-  };
+  });
   const lc = c();
   const completion = { ...lc, lessonId: 'notes-on-the-neck', stages: { read: lc.created } };
   const gear = { ...c(), kind: 'interface', name: `Box-${tag}`, directMonitoring: false, channels: [{ index: 1, label: `In-${tag}`, hint: 'instrument', signal: 'dry' }] };

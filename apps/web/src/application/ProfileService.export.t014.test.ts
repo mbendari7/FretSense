@@ -34,7 +34,7 @@ describe.each(KINDS)('[T014][FR-004] ProfileService.exportProfile on %s', (kind)
     const d = await dump(w, b);
     const sorted = (xs: Rec[]) => xs.map((x) => x.id).sort();
     expect(f.localProfile.id).toBe(b);
-    expect(f.profileSettings.id).toBe((d.profileSettings[0] as Rec).id);
+    expect(f.profileSettings.id).toBe((d.profileSettings![0] as Rec).id);
     for (const [key, store] of [['instruments', 'instruments'], ['attempts', 'attempts'], ['lessonCompletion', 'lessonCompletion'], ['gear', 'gear'], ['onboarding', 'onboarding'], ['paths', 'paths'], ['pathItems', 'pathItems'], ['packs', 'packs']] as const) {
       expect(sorted(f[key]), key).toEqual(sorted(d[store] as Rec[]));
       expect(f[key].length, `${key} is not empty`).toBeGreaterThan(0);

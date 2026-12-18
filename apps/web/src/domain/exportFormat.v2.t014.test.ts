@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { buildProfileExportV2, parseProfileFile, MAX_IMPORT_BYTES } from './exportFormat';
+ /** 016 T016: the built-in pack ids are a required argument; the default pack is 'general-theory'. */ const parse = (t: string) => parseProfileFile(t, ['general-theory']);
 import { HLC_PATTERN } from './records';
 import {
   expectPlainSafeReason, fileIds, FILE_PID, FILE_WRITER, hostileFixtures, text, uid, validFileV1, validFileV2, walkKeys, writerIdsIn, type File,
@@ -102,7 +103,7 @@ describe('[T014][FR-004] buildProfileExportV2: allow-list, no device data', () =
 
   it('the builder output parses back through parseProfileFile (builder and parser agree)', () => {
     const out = buildProfileExportV2(dataOf(validFileV2()) as never, EXPORTED_AT);
-    const r = parseProfileFile(JSON.stringify(out));
+    const r = parse(JSON.stringify(out));
     expect(r.ok, r.ok ? '' : r.reason).toBe(true);
   });
 });
@@ -110,7 +111,7 @@ describe('[T014][FR-004] buildProfileExportV2: allow-list, no device data', () =
 describe('[T015][FR-004] parseProfileFile: accepts valid files', () => {
   it('a valid v2 file parses, with all records intact', () => {
     const f = validFileV2();
-    const r = parseProfileFile(text(f));
+    const r = parse(text(f));
     expect(r.ok, r.ok ? '' : r.reason).toBe(true);
     if (r.ok) {
       expect(r.data.schemaVersion).toBe(2);
@@ -119,7 +120,7 @@ describe('[T015][FR-004] parseProfileFile: accepts valid files', () => {
   });
 
   it('[T015] a v1 file migrates: schemaVersion 2, missing v2 arrays are empty', () => {
-    const r = parseProfileFile(text(validFileV1()));
+    const r = parse(text(validFileV1()));
     expect(r.ok, r.ok ? '' : r.reason).toBe(true);
     if (r.ok) {
       const d = r.data as File;
@@ -135,14 +136,14 @@ describe('[T015][FR-004] parseProfileFile: accepts valid files', () => {
     for (const k of ['gear', 'onboarding', 'paths', 'pathItems', 'packs']) delete f[k];
     delete f.profileSettings.activePathId; delete f.profileSettings.fieldUpdated.activePathId;
     delete f.profileSettings.defaultInterfaceId; delete f.profileSettings.fieldUpdated.defaultInterfaceId;
-    const r = parseProfileFile(text(f));
+    const r = parse(text(f));
     expect(r.ok, r.ok ? '' : r.reason).toBe(true);
   });
 
   it('a file without profileSettings is valid (settings are optional)', () => {
     const f = validFileV2();
     delete f.profileSettings;
-    expect(parseProfileFile(text(f)).ok).toBe(true);
+    expect(parse(text(f)).ok).toBe(true);
   });
 
   it('boundary: exactly 100 gear / 100 paths / 100 packs / 1 onboarding are accepted', () => {
@@ -154,7 +155,7 @@ describe('[T015][FR-004] parseProfileFile: accepts valid files', () => {
     f.profileSettings.activePathId = uid(0x2000);
     delete f.profileSettings.defaultInterfaceId; delete f.profileSettings.fieldUpdated.defaultInterfaceId;
     f.packs = Array.from({ length: 100 }, (_, i) => ({ ...c(uid(0x3000 + i)), packId: `p${i}`, title: `P${i}`, sections: [] }));
-    const r = parseProfileFile(text(f));
+    const r = parse(text(f));
     expect(r.ok, r.ok ? '' : r.reason).toBe(true);
   });
 
@@ -162,13 +163,29 @@ describe('[T015][FR-004] parseProfileFile: accepts valid files', () => {
     const f = validFileV2();
     f.pathItems[0].orderKey = '1';
     f.pathItems[1].orderKey = `${'0'.repeat(23)}z`;
-    expect(parseProfileFile(text(f)).ok).toBe(true);
+    expect(parse(text(f)).ok).toBe(true);
+  });
+
+  it('a settings activeInstrumentId of null is valid, and one naming an instrument in the file resolves', () => {
+    const f = validFileV2();
+    f.profileSettings.activeInstrumentId = null;
+    expect(parse(text(f)).ok).toBe(true);
+    const g = validFileV2();
+    g.profileSettings.activeInstrumentId = g.instruments[0].id;
+    expect(parse(text(g)).ok).toBe(true);
+  });
+
+  it('a settings activePackId naming a live user pack still resolves when another pack is deleted', () => {
+    const f = validFileV2();
+    f.packs.push({ ...f.packs[0], id: uid(0x81), packId: 'gone-pack', deleted: true, deletedBy: 'user' });
+    f.profileSettings.activePackId = 'my-pack';
+    expect(parse(text(f)).ok).toBe(true);
   });
 
   it('a settings activePackId naming a user pack in the file (by packId) resolves', () => {
     const f = validFileV2();
     f.profileSettings.activePackId = 'my-pack';
-    expect(parseProfileFile(text(f)).ok).toBe(true);
+    expect(parse(text(f)).ok).toBe(true);
   });
 });
 
@@ -182,7 +199,7 @@ describe('[T015][FR-004][SC-006] parseProfileFile: hostile and malformed files a
   });
 
   it.each(fixtures.map((x) => [x.name, x.text] as const))('rejects: %s', (_name, body) => {
-    const r = parseProfileFile(body);
+    const r = parse(body);
     expect(r.ok).toBe(false);
     if (!r.ok) expectPlainSafeReason(r.reason);
   });
@@ -193,7 +210,7 @@ describe('[T015][FR-004][SC-006] parseProfileFile: hostile and malformed files a
     f.pathItems = Array.from({ length: 50_001 }, (_, i) => ({ ...item, id: uid(0x100000 + i) }));
     const body = text(f);
     expect(body.length).toBeLessThan(MAX_IMPORT_BYTES);
-    const r = parseProfileFile(body);
+    const r = parse(body);
     expect(r.ok).toBe(false);
     if (!r.ok) expectPlainSafeReason(r.reason);
   }, 30_000);
@@ -201,7 +218,7 @@ describe('[T015][FR-004][SC-006] parseProfileFile: hostile and malformed files a
   it('a hostile reason never echoes the hostile characters back', () => {
     const f = validFileV2();
     f.localProfile.displayName = 'Ivy‮\u0007';
-    const r = parseProfileFile(text(f));
+    const r = parse(text(f));
     expect(r.ok).toBe(false);
     if (!r.ok) expect(/[‮\u0007]/.test(r.reason)).toBe(false);
   });
@@ -209,13 +226,13 @@ describe('[T015][FR-004][SC-006] parseProfileFile: hostile and malformed files a
   it('a newer schemaVersion is rejected with a reason that says so in plain words', () => {
     const f = validFileV2();
     f.schemaVersion = 3;
-    const r = parseProfileFile(text(f));
+    const r = parse(text(f));
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toMatch(/newer|version/i);
   });
 
   it('does not pollute Object.prototype when it rejects a __proto__ file', () => {
-    parseProfileFile(text(validFileV2()).replace('"displayName"', '"__proto__":{"polluted":true},"displayName"'));
+    parse(text(validFileV2()).replace('"displayName"', '"__proto__":{"polluted":true},"displayName"'));
     expect(({} as File).polluted).toBeUndefined();
   });
 });
@@ -223,7 +240,7 @@ describe('[T015][FR-004][SC-006] parseProfileFile: hostile and malformed files a
 describe('[T015][FR-004] parseProfileFile: writer ids stay in the data until copy mode rewrites them', () => {
   it('a parsed file keeps its HLCs untouched (rewriting is the import step, not the parser)', () => {
     const f = validFileV2();
-    const r = parseProfileFile(text(f));
+    const r = parse(text(f));
     expect(r.ok).toBe(true);
     if (r.ok) expect([...writerIdsIn(r.data)]).toEqual([FILE_WRITER]);
   });

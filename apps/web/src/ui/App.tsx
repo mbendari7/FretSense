@@ -8,6 +8,7 @@ import { DrillsHome, DrillScreen } from './screens/DrillsScreen';
 import { ProgressScreen } from './screens/ProgressScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { GearScreen } from './screens/GearScreen';
+import { ProfilesScreen } from './screens/ProfilesScreen';
 import { NotFound } from './screens/NotFound';
 
 /** Routes (contracts/ui-routes.md). Every route opens on a fresh profile; nothing is locked. */
@@ -27,6 +28,7 @@ const router = createBrowserRouter([
       { path: '/progress', element: <ProgressScreen /> },
       { path: '/settings', element: <SettingsScreen /> },
       { path: '/gear/instruments', element: <GearScreen /> },
+      { path: '/profiles', element: <ProfilesScreen /> },
       { path: '*', element: <NotFound /> },
     ],
   },

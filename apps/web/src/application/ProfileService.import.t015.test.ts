@@ -7,12 +7,12 @@ import { describe, expect, it } from 'vitest';
 import { HLC_PATTERN } from '../domain/records';
 import { KINDS, dump, makeWorld, scanIdb, threeProfiles, type Kind, type World } from './__tests__/profileWorld';
 import {
-  FILE_PID, FILE_WRITER, expectPlainSafeReason, everythingAsText, fileIds, hostileFixtures, seedValid, text, validFileV1, validFileV2, walkStrings, writerIdsIn,
+  FILE_PID, FILE_WRITER, OTHER_WRITER, fileHlc, expectPlainSafeReason, everythingAsText, fileIds, hostileFixtures, seedValid, text, validFileV1, validFileV2, walkStrings, withHash, writerIdsIn,
 } from './__tests__/profileFile';
 
 type R = { id: string; localProfileId: string; created: string; updated: string; deleted: boolean; deletedBy?: string } & Record<string, unknown>;
 const byId = (xs: unknown[]) => [...(xs as R[])].sort((x, y) => (x.id < y.id ? -1 : 1));
-const apply = (w: World, body: string, mode: 'restore' | 'create' | 'copy') => (w.svc as any).applyImport(body, mode); // eslint-disable-line @typescript-eslint/no-explicit-any
+const apply = (w: World, body: string, mode: 'restore' | 'create' | 'copy', opts?: { applySettings?: boolean }) => (w.svc as any).applyImport(body, mode, opts); // eslint-disable-line @typescript-eslint/no-explicit-any
 const preview = (w: World, body: string, mode: 'restore' | 'create' | 'copy') => (w.svc as any).previewImport(body, mode); // eslint-disable-line @typescript-eslint/no-explicit-any
 const exportText = async (w: World, id: string): Promise<string> => {
   const r = await (w.svc as any).exportProfile(id); // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -110,7 +110,7 @@ describe.each(KINDS)('[T015][FR-004][FR-020] import clash check on %s', (kind) =
     f[store][0].id = foreign;
     if (store === 'gear') f.profileSettings.defaultInterfaceId = foreign;
     if (store === 'paths') { f.profileSettings.activePathId = foreign; f.pathItems[0].pathId = foreign; f.pathItems[1].pathId = foreign; }
-    if (store === 'instruments') { f.attempts[0].instrumentId = foreign; f.onboarding[0].instrumentIds = [foreign]; f.profileSettings.activeInstrumentId = foreign; }
+    if (store === 'instruments') { f.attempts[0] = withHash({ ...f.attempts[0], instrumentId: foreign }); f.onboarding[0].instrumentIds = [foreign]; f.profileSettings.activeInstrumentId = foreign; }
     const snap = await snapshot(w);
     const r = await apply(w, text(f), 'create');
     expect(r.ok).toBe(false);
@@ -136,7 +136,7 @@ describe.each(KINDS)('[T015][FR-004][FR-020] import clash check on %s', (kind) =
     }
     if (store === 'instruments') {
       const old = f.instruments[0].id;
-      f.attempts.forEach((x: { instrumentId: string }) => { if (x.instrumentId === old) x.instrumentId = foreign; });
+      f.attempts = f.attempts.map((x: { instrumentId: string }) => (x.instrumentId === old ? withHash({ ...x, instrumentId: foreign }) : x)); // payload covers instrumentId: re-hash
       f.onboarding[0].instrumentIds = [foreign];
       f.profileSettings.activeInstrumentId = foreign;
     }
@@ -241,8 +241,8 @@ describe.each(KINDS)('[T015][FR-004] applyImport copy on %s', (kind) => {
     // and the content did arrive
     const copy = (await dump(w, r.profileId)) as Record<string, R[]>;
     expect(copy.paths).toHaveLength(2);
-    expect(copy.pathItems).toHaveLength(4);
-    expect(copy.gear).toHaveLength(2);
+    expect(copy.pathItems).toHaveLength(3); // copy drops tombstones: the seeded deleted path step and deleted gear are gone
+    expect(copy.gear).toHaveLength(1);
     expect(copy.packs).toHaveLength(1);
     expect(copy.onboarding).toHaveLength(1);
   });
@@ -250,12 +250,12 @@ describe.each(KINDS)('[T015][FR-004] applyImport copy on %s', (kind) => {
   it('on the same device: every id is new, references are re-pointed through the id map, the original is untouched', async () => {
     const { w, b, body, seeded } = await source(kind);
     const original = await dump(w, b);
-    const r = await apply(w, body, 'copy');
+    const r = await apply(w, body, 'copy', { applySettings: true });
     expect(r.ok, r.ok ? '' : r.reason).toBe(true);
     const nid: string = r.profileId;
     expect(nid).not.toBe(b);
     expect(await dump(w, b)).toEqual(original);
-    const copy = (await dump(w, nid)) as Record<string, R[]>;
+    const copy = (await dump(w, nid)) as Record<string, R[]> & Record<'localProfiles' | 'profileSettings' | 'attempts' | 'onboarding' | 'pathItems' | 'packs' | 'paths', R[]>;
     const origIds = new Set(Object.values(original).flat().map((x) => (x as R).id));
     for (const [store, recs] of Object.entries(copy)) for (const x of recs) {
       expect(origIds.has(x.id), `${store} id is new`).toBe(false);
@@ -273,9 +273,27 @@ describe.each(KINDS)('[T015][FR-004] applyImport copy on %s', (kind) => {
     // the item-to-path pairing survives the re-pointing (by path name)
     const nameOf = (recs: R[], pid: string) => recs.find((x) => x.id === pid)!.name;
     const pairing = (items: R[], paths: R[]) => items.map((i) => `${i.reason}->${nameOf(paths, i.pathId as string)}`).sort();
-    expect(pairing(copy.pathItems, copy.paths)).toEqual(pairing(original.pathItems as R[], original.paths as R[]));
+    expect(pairing(copy.pathItems, copy.paths)).toEqual(pairing((original.pathItems as R[]).filter((x) => !x.deleted), original.paths as R[]));
     // the pack's own kebab id is content, not a record id
     expect(copy.packs[0]!.packId).toBe(seeded.pack.packId);
+  });
+
+  it('privacy r1 #3: every uuid-shaped string in the source text that is not a record id (so any writer id, wherever it sits) is absent from the whole stored output', async () => {
+    const { body } = await source(kind);
+    const f = JSON.parse(body);
+    // a second writer id on another record, and a writer id outside any HLC field (an attacker-planted value)
+    f.gear[1].updated = fileHlc(3, OTHER_WRITER);
+    const text2 = text(f);
+    const recordIds = new Set(fileIds(f));
+    const writers = [...new Set(text2.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g) ?? [])].filter((u) => !recordIds.has(u));
+    expect(writers).toContain(OTHER_WRITER);
+    expect(writers.length).toBeGreaterThanOrEqual(2);
+    const w = await device2(kind);
+    const r = await apply(w, text2, 'copy');
+    expect(r.ok, r.ok ? '' : r.reason).toBe(true);
+    const everything = await everythingAsText(w);
+    const idb = kind === 'idb' ? (await scanIdb(w.name)).text : {};
+    for (const wr of writers) for (const h of [everything, ...Object.values(idb)]) expect(h, `writer id ${wr}`).not.toContain(wr);
   });
 
   it('every HLC in the copy carries the NEW profile writer id, never the file\'s or the original\'s', async () => {

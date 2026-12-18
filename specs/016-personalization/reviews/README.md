@@ -13,3 +13,16 @@
 | 2026-11-25 | architecture-reviewer (plan gate) | r3 | PASS WITH NOTES | 0 / 0 | [2026-11-25-architecture-reviewer-r3.md](2026-11-25-architecture-reviewer-r3.md) | |
 | 2026-11-25 | speckit-analyze | r1 | 0 CRITICAL / 1 HIGH applied | 0 | [2026-11-25-speckit-analyze-r1.md](2026-11-25-speckit-analyze-r1.md) | |
 | 2026-11-25 | code-reviewer (+security) | Phase 1 r1 | APPROVE | 0 / 0 | [2026-11-25-code-reviewer-phase1-r1.md](2026-11-25-code-reviewer-phase1-r1.md) | |
+| 2026-12-17 | privacy-auditor (T014/T015) | r1 | PASS (4 MINOR) | 0 / 0 | [2026-12-17-privacy-auditor-T014-T015-r1.md](2026-12-17-privacy-auditor-T014-T015-r1.md) | |
+| 2026-12-17 | security-reviewer (T014/T015) | r1 | CHANGES REQUESTED | 0 / 2 (applied) | [2026-12-17-security-reviewer-T014-T015-r1.md](2026-12-17-security-reviewer-T014-T015-r1.md) | |
+| 2026-12-17 | code-reviewer (T014/T015) | r1 | CHANGES REQUESTED | 0 / 2 (applied) | [2026-12-17-code-reviewer-T014-T015-r1.md](2026-12-17-code-reviewer-T014-T015-r1.md) | |
+| 2026-12-17 | security-reviewer (T014/T015) | r2 | APPROVE (4 MINOR) | 0 / 0 | [2026-12-17-security-reviewer-T014-T015-r2.md](2026-12-17-security-reviewer-T014-T015-r2.md) | |
+| 2026-12-17 | code-reviewer (T014/T015) | r2 | CHANGES REQUESTED (MAJOR disputed, withdrawn in r3) | 0 / 1 | [2026-12-17-code-reviewer-T014-T015-r2.md](2026-12-17-code-reviewer-T014-T015-r2.md) | |
+| 2026-12-17 | code-reviewer (T014/T015) | r3 | APPROVE (2 MINOR) | 0 / 0 | [2026-12-17-code-reviewer-T014-T015-r3.md](2026-12-17-code-reviewer-T014-T015-r3.md) | |
+| 2026-12-17 | code-reviewer (T016) | r1 | CHANGES REQUESTED | 0 / 1 | [2026-12-17-code-reviewer-T016-r1.md](2026-12-17-code-reviewer-T016-r1.md) | |
+| 2026-12-17 | privacy-auditor (T016) | r1 | PASS WITH NOTES (4 MINOR) | 0 / 0 | [2026-12-17-privacy-auditor-T016-r1.md](2026-12-17-privacy-auditor-T016-r1.md) | |
+| 2026-12-17 | security-reviewer (T016) | r1 | APPROVE (2 MINOR) | 0 / 0 | [2026-12-17-security-reviewer-T016-r1.md](2026-12-17-security-reviewer-T016-r1.md) | |
+| 2026-12-17 | architecture-reviewer (T016) | r1 | CHANGES REQUESTED | 0 / 1 | [2026-12-17-architecture-reviewer-T016-r1.md](2026-12-17-architecture-reviewer-T016-r1.md) | |
+| 2026-12-17 | code-reviewer (T016) | r2 | APPROVE (2 MINOR, applied) | 0 / 0 | [2026-12-17-code-reviewer-T016-r2.md](2026-12-17-code-reviewer-T016-r2.md) | |
+| 2026-12-17 | architecture-reviewer (T016) | r2 | APPROVE | 0 / 0 | [2026-12-17-architecture-reviewer-T016-r2.md](2026-12-17-architecture-reviewer-T016-r2.md) | |
+| 2026-12-18 | user-tester Mode B + product-owner triage (US1, T017) | r1 | 3.5/5; 8 MAJOR → fix now (CR-1..3, T016d) | 0 / 8 (awaiting owner) | [2026-12-18-loop-d-US1-r1.md](2026-12-18-loop-d-US1-r1.md) | |
