@@ -45,8 +45,8 @@ others are untouched.
    the new profile's gear, settings, active path, active pack and progress, and nothing from the
    other profile.
 3. **Given** a profile is deleted after confirmation, **Then** its records are tombstoned and hidden,
-   other profiles are unaffected, and a restore-import of an export taken before deletion
-   un-deletes it (001 FR-066a). **Given** "erase permanently" is chosen instead, **Then** every record
+   other profiles are unaffected, and either **Restore** under "Deleted profiles" or a restore-import
+   of an export taken before deletion un-deletes it (001 FR-066a). **Given** "erase permanently" is chosen instead, **Then** every record
    of that profile, tombstones included, is purged from the device.
 4. **Given** a profile export, **When** it is imported on another device, **Then** the profile is
    recreated with the same ids (no collisions with existing profiles).
@@ -206,9 +206,20 @@ per (local profile, device) and the read interface.
   and no network. Every user record MUST belong to exactly one profile (001 FR-066).
 - **FR-002** *[v0.1]*: Switching local profile MUST change every profile-scoped view within 1 s at p95 at the
   FR-015 scale, and MUST NOT show data from another profile.
+- **FR-002a** *[v0.1]*: The active local profile's display name MUST be visible on every route in the app's
+  top bar, as a link to `/profiles` with the accessible name "Active profile: <name>. Manage profiles". It
+  MUST update within the FR-002 budget after a switch, a rename of the active profile, or a delete or erase
+  that changes the active profile.
+  Long names MUST truncate visually at 390 px without hiding the full name from screen readers.
 - **FR-003** *[v0.1]*: Deleting a profile MUST tombstone its records after confirmation. "Erase permanently"
   (a separate, double-confirmed action) MUST purge all of the profile's records, tombstones
-  included. If the last profile is deleted or erased, a new empty one is created.
+  included. If the last profile is deleted or erased, a new empty one is created. Until it is erased, a
+  deleted profile MUST be listed under "Deleted profiles" with a **Restore** action: Restore un-deletes the
+  profile record and every record tombstoned by the profile delete (`deletedBy: 'profile'`); records the user
+  deleted themselves (`deletedBy: 'user'`) stay deleted (R3). Restore is one atomic write (FR-020), stamps new
+  `updated` values (FR-019), clears `deleted` and `deletedBy` on every record it un-deletes, does not switch profile, and offers a
+  "Switch to <name>" shortcut. The delete
+  dialog says the profile can be restored from "Deleted profiles" on this device until it is erased.
 - **FR-004** *[v0.1]*: Users MUST be able to export a whole profile (gear, settings, paths, packs, onboarding
   answers, progress) in the 001 **profile export format** (001 FR-043), extended with 016's record
   types, and import it on any device:
@@ -422,3 +433,11 @@ per (local profile, device) and the read interface.
   - Q: Does "import as a new profile" carry the file's deleted records? → A: No (001 FR-043, owner decision 2026-11-22). Copy import drops every tombstoned record (any `deletedBy`): it is not written and not counted in the preview. A live record that refers to a dropped record is copied with that reference cleared and shown as deleted, as 001 FR-043 does for attempts; path steps of a dropped path are dropped with it (a deleted path hides its items).
   - Q: What happens when the file's own profile record is deleted (`deleted: true`)? → A: The whole file is rejected with no change, in every import mode, with the reason "This file holds a deleted profile, so it can't be imported. Export the profile again from a device where it is still in use." Export never writes such a file (FR-004 invalid-file rule; FR-003 requires a confirmed delete); export of a deleted profile is refused.
   - Q: Must `profileSettings.activeInstrumentId` resolve? → A: Yes, when not null it must name an instrument in the file (security-reviewer T014-T015 r1 MAJOR 1: otherwise restore could point a profile at another profile's instrument). `activePackId` must name a built-in pack or a live user pack in the file.
+
+### Session 2026-12-18 (loop D on US1, T017; owner approval in chat)
+Owner, 2026-12-18, verbatim: "ok i committed you have my approval keep going". This was given after the triage was relayed with product-owner's recommendations. It is recorded as approving the recommended options: CR-1 (FR-002a), CR-2 **Option A** (in-app Restore, FR-003 and US1 scenario 3), CR-3 (below) and the T016d defect list. The owner can overrule any of them. Ledger: `reviews/2026-12-18-loop-d-US1-r1.md`; report: `docs/feedback/016-us1-profiles-mode-b-2026-12-18.md`.
+- Q: When does the user choose the import mode? → A: After choosing the file. The preview opens in the mode FR-004 derives from the file's profile id: restore (the id exists here, live or deleted) or create. It offers one alternative, "Import as a separate copy instead", which switches to copy mode in place, recomputes the counts and announces them, with no second file pick. The copy view offers "Back to <Restore|Add> <name>", which returns to the derived mode the same way. There are no mode controls before a file is chosen.
+- Q: What does the preview show about the file? → A: The heading names the file's profile display name ("Restore <name>", "Add <name>", "Copy <name> as a new profile"). The body gives the file's export date, which is the physical time of the `exportedAt` HLC, shown as a local date only (in the user's locale), and the record counts in plain words.
+- Q: What does "Apply settings from this file" say? → A: Help text, linked to the checkbox: "Replaces this profile's current settings with the ones in the file, field by field where the file is newer. Off keeps your current settings." In copy mode it reads: "Off gives the new profile default settings." Create mode shows no toggle: the file's settings come with the profile as they are (Session 2026-12-17). When it is toggled, the new counts are announced through a polite live region.
+- Q: Plain wording for the preview? → A: Tombstones from the file: "Will be removed here, because they were deleted on the device the file came from". Updates: "Will be updated with newer changes from the file".
+- Q: The result message? → A: Restore: "Import finished: <name> restored." Create and copy: "Import finished: <name> added", followed by ", with N <kind> and M <kind>" for the two record kinds with the highest non-zero "added" counts. The profile and settings kinds are left out. Ties follow the preview's kind order: instruments, answers, lesson progress, gear, onboarding answers, paths, path steps, packs. One kind gives ", with N <kind>", and no kinds gives nothing more. Example: "Import finished: Sam added, with 4 path steps and 2 paths."

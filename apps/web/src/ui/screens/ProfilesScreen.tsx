@@ -18,11 +18,29 @@ export function ProfilesScreen() {
   const activeId = s.profile?.id;
   const [live, setLive] = useState<LocalProfileRecord[]>([]);
   const [deleted, setDeleted] = useState<LocalProfileRecord[]>([]);
-  const [status, setStatus] = useState<{ text: string; focus: boolean; n: number }>();
+/** Where focus goes with a message: the message itself, the instrument picker, or nowhere (FR-048). */
+  type FocusTo = 'status' | 'picker' | undefined;
+  const [status, setStatus] = useState<{ text: string; focus: FocusTo; n: number }>();
   const statusRef = useRef<HTMLParagraphElement>(null);
-  const say = useCallback((text: string, focus = false) => setStatus((o) => ({ text, focus, n: (o?.n ?? 0) + 1 })), []);
-  // After a switch or an add, the clicked control is gone, so focus moves to the message (FR-048).
-  useEffect(() => { if (status?.focus) statusRef.current?.focus({ preventScroll: true }); }, [status]);
+  const say = useCallback((text: string, focus?: FocusTo) => setStatus((o) => ({ text, focus, n: (o?.n ?? 0) + 1 })), []);
+  // After a switch the clicked control is gone, so focus moves to the message; after an add it moves to
+  // the instrument picker, the next step (US1 scenario 1; loop D 2026-12-18).
+  /** Picker focus waits until the picker is on screen; it may mount after the message (code-reviewer T016a-d r1 #1). */
+  const pickerFocus = useRef(false);
+  useEffect(() => {
+    if (status?.focus === 'status') statusRef.current?.focus({ preventScroll: true });
+    if (status?.focus === 'picker') pickerFocus.current = true;
+  }, [status]);
+  /** Switch buttons by profile id, so focus can land on a restored profile's row (T016b). */
+  const switchBtns = useRef(new Map<string, HTMLButtonElement>());
+  /** A restored profile whose "Switch to" should take focus once its row renders. */
+  const focusSwitch = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const id = focusSwitch.current;
+    if (!id) return;
+    const b = switchBtns.current.get(id);
+    if (b) { focusSwitch.current = undefined; b.focus({ preventScroll: true }); }
+  });
   /** Rename buttons by profile id, so focus can return to the row after renaming (FR-048). */
   const renameBtns = useRef(new Map<string, HTMLButtonElement>());
   const [focusRename, setFocusRename] = useState<string>();
@@ -39,15 +57,18 @@ export function ProfilesScreen() {
 
   /** Only the latest list may land (code-reviewer T016 r1 #3). */
   const listRequest = useRef(0);
-  const reload = useCallback(async () => {
+  /** Reloads both lists; resolves to the live list it showed, or undefined if it showed none. */
+  const reload = useCallback(async (): Promise<LocalProfileRecord[] | undefined> => {
     const n = ++listRequest.current;
     try {
       const [l, d] = await Promise.all([app.profiles.list(), app.profiles.listDeleted()]);
-      if (n !== listRequest.current) return;
+      if (n !== listRequest.current) return undefined;
       setLive(l);
       setDeleted(d);
+      return l;
     } catch {
-      if (n === listRequest.current) setStatus((o) => ({ text: 'Couldn’t load the profiles. Reload the page to try again.', focus: false, n: (o?.n ?? 0) + 1 }));
+      if (n === listRequest.current) setStatus((o) => ({ text: 'Couldn’t load the profiles. Reload the page to try again.', focus: undefined, n: (o?.n ?? 0) + 1 }));
+      return undefined;
     }
   }, [app]);
   // Reload whenever the active profile or its name changes (switch, rename, delete, import).
@@ -61,11 +82,36 @@ export function ProfilesScreen() {
 
   async function switchTo(p: LocalProfileRecord) {
     const r = await app.profiles.switchTo(p.id);
-    say(r.ok ? `Now using ${p.displayName}.` : r.reason, true);
+    say(r.ok ? `Now using ${p.displayName}.` : r.reason, 'status');
     await reload();
   }
 
+  async function restore(p: LocalProfileRecord) {
+    let r: Awaited<ReturnType<typeof app.profiles.restore>>;
+    try {
+      r = await app.profiles.restore(p.id);
+    } catch {
+      r = { ok: false, reason: `Couldn’t restore ${p.displayName}. Nothing was changed. Try again.` };
+    }
+    if (!r.ok) { say(r.reason); return; }
+    focusSwitch.current = undefined;
+    const shown = await reload();
+    // FR-003: Restore doesn't switch; the restored row's "Switch to" is the shortcut, so focus goes there.
+    // Only when the reload shows that row: a pending focus never lingers to grab focus later (r1 #4).
+    if (shown?.some((x) => x.id === p.id)) focusSwitch.current = p.id;
+    say(`${p.displayName} is back.`);
+  }
+
   const needsInstrument = s.status === 'ready' && !!s.profile && app.liveInstruments().length === 0;
+  useEffect(() => {
+    if (!pickerFocus.current) return;
+    const h = document.getElementById('picker-h');
+    if (!h) return; // not mounted yet: this runs again when it is
+    pickerFocus.current = false;
+    h.tabIndex = -1;
+    h.focus({ preventScroll: true });
+    h.scrollIntoView?.({ block: 'nearest' });
+  });
 
   return (
     <div className="page profiles">
@@ -93,9 +139,9 @@ export function ProfilesScreen() {
                   }} />
                 ) : (
                   <>
-                    <span className="profile-name"><strong>{p.displayName}</strong>{inUse && <span className="badge"> In use</span>}</span>
+                    <span className="profile-name"><strong>{p.displayName}</strong>{inUse && <span className="badge">In use</span>}</span>
                     <div className="row-actions">
-                      {!inUse && <button onClick={() => void switchTo(p)}>Switch to {p.displayName}</button>}
+                      {!inUse && <button ref={(el) => { if (el) switchBtns.current.set(p.id, el); else switchBtns.current.delete(p.id); }} onClick={() => void switchTo(p)}>Switch to {p.displayName}</button>}
                       <button ref={(el) => { if (el) renameBtns.current.set(p.id, el); else renameBtns.current.delete(p.id); }} aria-label={`Rename ${p.displayName}`} onClick={() => setRenaming(p.id)}>Rename</button>
                       <button aria-label={`Export… ${p.displayName}`} onClick={(e) => open('export', p, e.currentTarget)}>Export…</button>
                       <button className="danger" aria-label={`Delete… ${p.displayName}`} onClick={(e) => open('delete', p, e.currentTarget)}>Delete…</button>
@@ -106,20 +152,21 @@ export function ProfilesScreen() {
             );
           })}
         </ul>
-        <AddForm onAdded={async (p) => { say(`Now using ${p.displayName}.`, true); await reload(); }} onListChanged={reload} />
+        <AddForm onAdded={async (p) => { say(`Now using ${p.displayName}. Choose ${p.displayName}’s instrument below.`, 'picker'); await reload(); }} onListChanged={async () => { await reload(); }} />
       </section>
 
-      <ImportSection onImported={async (m) => { say(m); await reload(); }} onMessage={(m) => say(m)} />
+      <ImportSection onImported={async (m) => { say(m); await reload(); }} />
 
       {deleted.length > 0 && (
         <section className="card" aria-labelledby="pf-del-h">
           <h2 id="pf-del-h">Deleted profiles</h2>
-          <p className="muted">These are hidden, not erased. Importing a file you exported earlier brings one back.</p>
+          <p className="muted">These are hidden, not erased. Restore brings it back as it was when you deleted it. Records you deleted yourself stay deleted.</p>
           <ul className="profile-list">
             {deleted.map((p) => (
               <li key={p.id}>
                 <span className="profile-name">{p.displayName}</span>
                 <div className="row-actions">
+                  <button aria-label={`Restore ${p.displayName}`} onClick={() => void restore(p)}>Restore</button>
                   <button className="danger" aria-label={`Erase permanently… ${p.displayName}`} onClick={(e) => open('erase', p, e.currentTarget)}>Erase permanently…</button>
                 </div>
               </li>
@@ -132,7 +179,10 @@ export function ProfilesScreen() {
         <DeleteDialog profile={ui.profile} returnFocus={backTo} onClose={close} onDeleted={async () => {
           backTo.current = h1.current;
           close();
-          say(`${ui.profile.displayName} is hidden, not erased.`);
+          // Deleting the profile in use moves to another one; say which (loop D 2026-12-18, #16).
+          const now = app.getState().profile;
+          const moved = ui.profile.id === activeId && now && now.id !== ui.profile.id ? ` Now using ${now.displayName}.` : '';
+          say(`${ui.profile.displayName} is hidden, not erased.${moved}`);
           await reload();
         }} onError={(m) => say(m)} />
       )}
@@ -231,8 +281,7 @@ function DeleteDialog({ profile, returnFocus, onClose, onDeleted, onError }: Dia
     // FR-048: the safe choice first; focus starts on the heading, never on Delete.
     <Dialog titleId="pf-del-dlg-h" className="confirm" onClose={onClose} closeOnEscape={!busy} returnFocus={returnFocus}>
       <h2 id="pf-del-dlg-h">Delete {profile.displayName}?</h2>
-      <p>The profile and everything in it are hidden, not erased. Importing a file you exported earlier brings it back.</p>
-      <p>To remove it from this device for good, delete it and then choose Erase permanently.</p>
+      <p>{profile.displayName} will be hidden, not erased. You can restore it from “Deleted profiles” on this device until you choose Erase permanently.</p>
       <div className="row-actions">
         <button disabled={busy} onClick={onClose}>Keep profile</button>
         <button className="danger" disabled={busy} onClick={async () => {
@@ -333,7 +382,8 @@ function ExportDialog({ profile, returnFocus, onClose, onDone }: DialogBase & { 
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
-    onDone(`Saved the file for ${profile.displayName}. It isn’t encrypted, so keep it somewhere private.`);
+    // Honest wording: the browser saves the file, and this page can't see whether it finished (loop D #11).
+    onDone(`Your browser is saving ${a.download}. Check your downloads.`);
   }
   return (
     <Dialog titleId="pf-exp-h" className="confirm" onClose={onClose} closeOnEscape={!busy} returnFocus={returnFocus}>
@@ -374,7 +424,7 @@ const CHANGE_WORDS: Record<ImportChange, string> = {
   added: 'Will be added',
   restored: 'Will come back (deleted earlier)',
   updated: 'Will be updated with newer changes from the file',
-  hidden: 'Will be hidden (deleted where the file came from)',
+  hidden: 'Will be removed here, because they were deleted on the device the file came from',
   unchanged: 'Already up to date',
 };
 const CHANGE_ORDER: readonly ImportChange[] = ['added', 'restored', 'updated', 'hidden', 'unchanged'];
@@ -395,41 +445,89 @@ export function previewSentences(p: ProfileImportPreview): string[] {
   return out;
 }
 
-const MODE_TITLE: Record<ResolvedImportMode, string> = { restore: 'Restore this profile', create: 'Add this profile', copy: 'Copy as a new profile' };
+/** Kind names in the result message (Clarifications 2026-12-18: "N <kind>"). */
+const RESULT_WORDS: Partial<Record<ProfileImportKind, [string, string]>> = {
+  instruments: ['instrument', 'instruments'],
+  attempts: ['answer', 'answers'],
+  'lesson progress': ['lesson’s progress', 'lessons’ progress'],
+  gear: ['gear', 'gear'],
+  'onboarding answers': ['set of onboarding answers', 'sets of onboarding answers'],
+  paths: ['path', 'paths'],
+  'path steps': ['path step', 'path steps'],
+  packs: ['pack', 'packs'],
+};
+
+/**
+ * The result message (Clarifications 2026-12-18): restore names the profile; create and copy add the two
+ * kinds with the most added records (profile and settings left out), ties in the preview's kind order.
+ */
+export function resultMessage(p: ProfileImportPreview): string {
+  const name = p.profileName;
+  if (p.mode === 'restore') return `Import finished: ${name} restored.`;
+  const kinds = (Object.keys(RESULT_WORDS) as ProfileImportKind[])
+    .map((k, i) => ({ k, i, n: p.byKind.added[k] }))
+    .filter((x) => x.n > 0)
+    .sort((a, b) => b.n - a.n || a.i - b.i)
+    .slice(0, 2)
+    .map(({ k, n }) => `${n} ${RESULT_WORDS[k]![n === 1 ? 0 : 1]}`);
+  return `Import finished: ${name} added${kinds.length ? `, with ${kinds.join(' and ')}` : ''}.`;
+}
+
+const titleOf = (p: ProfileImportPreview) =>
+  p.mode === 'restore' ? `Restore ${p.profileName}` : p.mode === 'create' ? `Add ${p.profileName}` : `Copy ${p.profileName} as a new profile`;
 const MODE_TEXT: Record<ResolvedImportMode, string> = {
   restore: 'This profile is already on this device, so the file’s records merge back in. Nothing newer on this device is lost.',
   create: 'This profile isn’t on this device yet, so it’s added as it is, settings included.',
   copy: 'The file is added as a new profile with new ids. Records deleted in the file are left out. Importing it again adds another copy.',
 };
+const SETTINGS_HELP: Record<'restore' | 'copy', string> = {
+  restore: 'Replaces this profile’s current settings with the ones in the file, field by field where the file is newer. Off keeps your current settings.',
+  copy: 'Uses the settings in the file for the new profile. Off gives the new profile default settings.',
+};
 
-function ImportSection({ onImported, onMessage }: { onImported: (m: string) => Promise<void>; onMessage: (m: string) => void }) {
+/**
+ * Import (FR-004; Clarifications 2026-12-18): the file comes first; the preview opens in the mode the
+ * file's profile id gives (restore or create) and offers "Import as a separate copy instead" in place.
+ */
+function ImportSection({ onImported }: { onImported: (m: string) => Promise<void> }) {
   const app = useApp();
-  const [mode, setMode] = useState<'same' | 'copy'>('same');
   const [preview, setPreview] = useState<ProfileImportPreview>();
+  /** The mode the file's profile id gave (restore or create), for "Back to …". */
+  const [derived, setDerived] = useState<ResolvedImportMode>();
   const [applySettings, setApplySettings] = useState(false);
   const [pending, setPending] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [error, setError] = useState<string>();
   const text = useRef<string | undefined>(undefined);
   const request = useRef(0);
   const input = useRef<HTMLInputElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
-  const name = useId();
+  const helpId = useId();
   // Leaving the screen drops any cached file in the service (privacy, security and code-reviewer T016 r1).
   useEffect(() => () => app.profiles.discardImportCache(), [app]);
 
-  async function loadPreview(t: string, on: boolean) {
+  async function loadPreview(t: string, copy: boolean, on: boolean) {
     const n = ++request.current;
     setPending(true);
     let r: Awaited<ReturnType<typeof app.profiles.previewImport>>;
     try {
-      r = await app.profiles.previewImport(t, mode, { applySettings: on });
+      r = await app.profiles.previewImport(t, copy ? 'copy' : 'same', { applySettings: on });
     } catch {
       r = { ok: false, reason: 'The file couldn’t be read as a FretSense export. Nothing was changed.' };
     }
     if (n !== request.current) return; // only the latest preview may land
     setPending(false);
-    if (r.ok) setPreview(r.preview);
-    else { text.current = undefined; setPreview(undefined); app.profiles.discardImportCache(); onMessage(r.reason); }
+    if (r.ok) {
+      setPreview(r.preview);
+      if (!copy) setDerived(r.preview.mode);
+      // A mode without the settings choice (create) never keeps a tick from another mode (r1 #6).
+      if (!r.preview.settingsChoice) setApplySettings(false);
+    } else {
+      text.current = undefined;
+      setPreview(undefined);
+      app.profiles.discardImportCache();
+      setError(r.reason);
+    }
   }
 
   /** Closing drops the file text here and in the service, so up to 50 MB doesn't stay in memory. */
@@ -447,19 +545,33 @@ function ImportSection({ onImported, onMessage }: { onImported: (m: string) => P
     // A later pick wins even if this file's read finishes last (security-reviewer T016 r1 #1), and an
     // earlier preview still loading never lands over a refused pick (code-reviewer T016 r2 #2).
     const n = ++request.current;
-    if (f.size > MAX_IMPORT_BYTES) { onMessage('This file is larger than 50 MB, so FretSense can’t import it. Nothing was read or changed.'); return; }
+    setError(undefined);
+    if (f.size > MAX_IMPORT_BYTES) { text.current = undefined; app.profiles.discardImportCache(); setError('This file is larger than 50 MB, so FretSense can’t import it. Nothing was read or changed.'); return; }
     let t: string;
     try {
       t = await f.text();
     } catch {
-      if (n === request.current) onMessage('The file couldn’t be read. Nothing was changed.');
+      if (n === request.current) setError('The file couldn’t be read. Nothing was changed.');
       return;
     }
     if (n !== request.current) return;
     text.current = t;
     setApplySettings(false);
+    setDerived(undefined);
     setPreview(undefined);
-    await loadPreview(t, false);
+    await loadPreview(t, false, false);
+  }
+
+  /** The copy toggle follows the preview on screen; the label changes only when the new preview lands (r1 #5). */
+  const asCopy = preview?.mode === 'copy';
+  function toggleCopy() {
+    const t = text.current;
+    if (!t || applying || pending) return;
+    const next = !asCopy;
+    // Settings carry over only into a mode that offers them: never into create (r1 #6).
+    const on = applySettings && (next || derived !== 'create');
+    if (!on) setApplySettings(false);
+    void loadPreview(t, next, on);
   }
 
   async function apply() {
@@ -468,9 +580,10 @@ function ImportSection({ onImported, onMessage }: { onImported: (m: string) => P
     setApplying(true);
     request.current++;
     document.getElementById('pf-imp-h')?.focus({ preventScroll: true });
+    const done = preview;
     let r: Awaited<ReturnType<typeof app.profiles.applyImport>>;
     try {
-      r = await app.profiles.applyImport(t, preview.mode, { applySettings });
+      r = await app.profiles.applyImport(t, done.mode, { applySettings: applySettings && done.settingsChoice });
     } catch {
       r = { ok: false, reason: 'Couldn’t import the file. Nothing was changed. Try again.' };
     }
@@ -478,22 +591,18 @@ function ImportSection({ onImported, onMessage }: { onImported: (m: string) => P
     text.current = undefined;
     app.profiles.discardImportCache(); // success or failure, the file doesn't outlive the import (code-reviewer T016 r2 #1)
     setPreview(undefined);
-    if (r.ok) await onImported('Import finished.');
-    else onMessage(r.reason);
+    if (r.ok) await onImported(resultMessage(done));
+    else setError(r.reason);
   }
 
-  const settingsOption = preview?.settingsChoice;
   const sentences = preview ? previewSentences(preview) : [];
+  const date = preview?.exportedAtMs ? new Date(preview.exportedAtMs).toLocaleDateString() : undefined;
+  const helpMode = preview?.mode === 'copy' ? 'copy' : 'restore';
 
   return (
     <section className="card" aria-labelledby="pf-imp-sec-h">
       <h2 id="pf-imp-sec-h">Import a profile</h2>
-      <p className="muted">Choose a file you exported from FretSense. It is read on this device and never uploaded.</p>
-      <fieldset className="import-mode">
-        <legend>How to import it</legend>
-        <label className="switch"><input type="radio" name={name} value="same" checked={mode === 'same'} onChange={() => setMode('same')} /> Keep it as the same profile</label>
-        <label className="switch"><input type="radio" name={name} value="copy" checked={mode === 'copy'} onChange={() => setMode('copy')} /> Import as a new profile</label>
-      </fieldset>
+      <p className="muted">Choose a file you exported from FretSense. It is read on this device and never uploaded. You can see what it holds before anything changes.</p>
       <div className="row-actions">
         <button ref={opener} onClick={() => input.current?.click()}>Import a profile file</button>
         <input ref={input} type="file" accept="application/json,.json" hidden aria-hidden="true" tabIndex={-1} onChange={(e) => {
@@ -502,17 +611,32 @@ function ImportSection({ onImported, onMessage }: { onImported: (m: string) => P
           if (f) void onFile(f);
         }} />
       </div>
+      {/* Loop D #6: a refused file's reason sits next to the button that chose it. */}
+      {error && <p className="field-error" role="alert">{error}</p>}
       {preview && (
         <Dialog titleId="pf-imp-h" className="confirm" onClose={closePreview} closeOnEscape={!applying} returnFocus={opener}>
-          <h2 id="pf-imp-h">{MODE_TITLE[preview.mode]}</h2>
+          <h2 id="pf-imp-h">{titleOf(preview)}</h2>
+          {date && <p className="muted">Exported on {date}.</p>}
           <p>{MODE_TEXT[preview.mode]}</p>
-          {sentences.length ? <ul className="counts">{sentences.map((t) => <li key={t}>{t}</li>)}</ul> : <p>This file has nothing to import.</p>}
-          {settingsOption && (
-            <label className="switch"><input type="checkbox" checked={applySettings} disabled={applying} onChange={(e) => {
-              const on = e.target.checked;
-              setApplySettings(on);
-              if (text.current) void loadPreview(text.current, on);
-            }} /> Apply settings from this file</label>
+          <div aria-live="polite">
+            {sentences.length ? <ul className="counts">{sentences.map((t) => <li key={t}>{t}</li>)}</ul> : <p>This file has nothing to import.</p>}
+          </div>
+          {preview.settingsChoice && (
+            <>
+              <label className="switch"><input type="checkbox" checked={applySettings} disabled={applying} aria-describedby={helpId} onChange={(e) => {
+                const on = e.target.checked;
+                setApplySettings(on);
+                if (text.current) void loadPreview(text.current, asCopy, on);
+              }} /> Apply settings from this file</label>
+              <p className="muted" id={helpId}>{SETTINGS_HELP[helpMode]}</p>
+            </>
+          )}
+          {derived && (
+            <p>
+              <button type="button" disabled={applying || pending} onClick={toggleCopy}>
+                {asCopy ? `Back to ${derived === 'restore' ? 'Restore' : 'Add'} ${preview.profileName}` : 'Import as a separate copy instead'}
+              </button>
+            </p>
           )}
           <div className="row-actions">
             <button disabled={applying} onClick={closePreview}>Cancel</button>

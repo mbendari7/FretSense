@@ -294,6 +294,18 @@ legend { font-weight: 700; margin-bottom: 6px; font-size: 0.9rem; }
 .home-card:hover { border-color: var(--accent); }
 
 /* ---------- phone: bottom tab bar (FR-047) ---------- */
+/* 016 T016a/T016d: active-profile link and the /profiles screen (FR-002a, FR-018). */
+.active-profile { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+/* Ellipsis needs a block box; the .topnav a rule makes links inline-flex. 24px line + 2 x 10px padding = 44px target. */
+.topnav a.active-profile { display: inline-block; line-height: 24px; }
+.profile-list { list-style: none; margin: 0 0 16px; padding: 0; }
+.profile-list > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.profile-list > li:last-child { border-bottom: none; }
+.profile-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.profile-add, .profile-rename { display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: 32rem; }
+.profile-add input, .profile-rename input { flex: 1 1 12rem; min-width: 0; min-height: 44px; }
+.counts { margin: 8px 0 12px; padding-left: 1.2em; }
+.counts li + li { margin-top: 4px; }
 @media (max-width: 720px) {
   .shell { grid-template-columns: 1fr; grid-template-areas: 'top' 'main'; }
   .rail { position: fixed; bottom: 0; left: 0; right: 0; z-index: 5; flex-direction: row; justify-content: space-around; padding: 4px; border-right: none; border-top: 1px solid var(--line); background: var(--surface); }
@@ -301,6 +313,9 @@ legend { font-weight: 700; margin-bottom: 6px; font-size: 0.9rem; }
   .rail a.active { box-shadow: inset 0 3px 0 var(--m-root); }
   main { padding: 18px 16px 96px; }
   .topbar { padding: 0 12px; }
+  .topnav { min-width: 0; }
+  .topnav a { padding: 10px 8px; }
+  .active-profile { max-width: 6.5rem; }
   .hero-title { font-size: calc(var(--step) * 2.1); }
   .display-title { font-size: calc(var(--step) * 2); }
   .chord-row { grid-template-columns: repeat(7, 92px); }

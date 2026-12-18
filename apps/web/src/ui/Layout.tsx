@@ -39,7 +39,13 @@ export function Layout() {
         </NavLink>
         <nav className="topnav" aria-label="Secondary">
           <NavLink to="/gear/instruments">My Gear</NavLink>
-          <NavLink to="/profiles">Profiles</NavLink>
+          {s.profile ? (
+            // FR-002a: the active profile on every route, so a shared device shows whose practice this is.
+            <NavLink to="/profiles" className="active-profile" aria-label={`Active profile: ${s.profile.displayName}. Manage profiles`}>{s.profile.displayName}</NavLink>
+          ) : (
+            // No profile loaded (yet, or after an error): /profiles stays reachable (code-reviewer T016a-d r1 #2).
+            <NavLink to="/profiles">Profiles</NavLink>
+          )}
           <NavLink to="/settings">Settings</NavLink>
         </nav>
       </header>

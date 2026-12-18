@@ -26,3 +26,9 @@
 | 2026-12-17 | code-reviewer (T016) | r2 | APPROVE (2 MINOR, applied) | 0 / 0 | [2026-12-17-code-reviewer-T016-r2.md](2026-12-17-code-reviewer-T016-r2.md) | |
 | 2026-12-17 | architecture-reviewer (T016) | r2 | APPROVE | 0 / 0 | [2026-12-17-architecture-reviewer-T016-r2.md](2026-12-17-architecture-reviewer-T016-r2.md) | |
 | 2026-12-18 | user-tester Mode B + product-owner triage (US1, T017) | r1 | 3.5/5; 8 MAJOR → fix now (CR-1..3, T016d) | 0 / 8 (awaiting owner) | [2026-12-18-loop-d-US1-r1.md](2026-12-18-loop-d-US1-r1.md) | |
+| 2026-12-18 | spec-reviewer (loop D edits) | r1 | APPROVE (6 MINOR, applied) | 0 / 0 | [2026-12-18-spec-reviewer-loopD-US1-r1.md](2026-12-18-spec-reviewer-loopD-US1-r1.md) | |
+| 2026-12-18 | product-owner (loop D edits) | r1 | APPROVE (1 optional MINOR, applied) | 0 / 0 | (verdict recorded here: text matches triage and owner approval; T016b test scope tightened) | |
+| 2026-12-18 | code-reviewer (T016a–d) | r1 | CHANGES REQUESTED (2 MEDIUM) | 0 / 2 | [2026-12-18-code-reviewer-T016a-d-r1.md](2026-12-18-code-reviewer-T016a-d-r1.md) | |
+| 2026-12-18 | privacy-auditor (T016b) | r1 | PASS WITH NOTES | 0 / 0 | [2026-12-18-privacy-auditor-T016b-r1.md](2026-12-18-privacy-auditor-T016b-r1.md) | |
+| 2026-12-18 | security-reviewer (T016c) | r1 | APPROVE (2 LOW) | 0 / 0 | [2026-12-18-security-reviewer-T016c-r1.md](2026-12-18-security-reviewer-T016c-r1.md) | |
+| 2026-12-18 | code-reviewer (T016a–d) | r2 | APPROVE | 0 / 0 | [2026-12-18-code-reviewer-T016a-d-r2.md](2026-12-18-code-reviewer-T016a-d-r2.md) | |

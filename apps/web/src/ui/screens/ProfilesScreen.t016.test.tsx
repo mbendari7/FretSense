@@ -116,7 +116,7 @@ describe('[T016][FR-001] page basics', () => {
     expect(t).toContain('Nothing leaves this device');
   });
 
-  it('has a "Profiles" link to /profiles in the top nav', async () => {
+  it('has the active-profile link to /profiles in the top nav (replaces the plain "Profiles" link, T016a)', async () => {
     const { app } = await makeApp();
     render(
       <AppContext.Provider value={app}>
@@ -125,7 +125,7 @@ describe('[T016][FR-001] page basics', () => {
         </MemoryRouter>
       </AppContext.Provider>,
     );
-    const link = within(screen.getByRole('navigation', { name: 'Secondary' })).getByRole('link', { name: 'Profiles' });
+    const link = within(screen.getByRole('navigation', { name: 'Secondary' })).getByRole('link', { name: 'Active profile: Me. Manage profiles' });
     expect(link.getAttribute('href')).toBe('/profiles');
   });
 });
@@ -135,7 +135,7 @@ describe('[T016][FR-001][FR-002] list and switch (US1 scenario 2)', () => {
     const { app } = await makeApp('Bo', 'Cy');
     await renderScreen(app);
     for (const n of ['Me', 'Bo', 'Cy']) expect(norm(rowOf(n).textContent)).toContain(n);
-    const inUse = (li: HTMLElement) => /In use/.test(li.textContent ?? '') || !!li.querySelector('[aria-current]') || li.hasAttribute('aria-current');
+    const inUse = (li: HTMLElement) => /In use/.test(li.textContent ?? ''); // T016d: visible text, not only aria-current
     expect(inUse(rowOf('Me'))).toBe(true);
     expect(inUse(rowOf('Bo'))).toBe(false);
     expect(inUse(rowOf('Cy'))).toBe(false);
@@ -184,7 +184,7 @@ describe('[T016][FR-001] add (US1 scenario 1)', () => {
     await renderScreen(app);
     await user.type(screen.getByLabelText('Profile name'), 'Dee');
     await user.click(btn('Add profile'));
-    await screen.findByText('Now using Dee.');
+    await screen.findByText(/^Now using Dee./);
     expect(app.getState().profile!.displayName).toBe('Dee');
     expect(app.getState().instruments).toHaveLength(0);
     expect(await screen.findByRole('heading', { name: 'What do you play?' })).toBeTruthy();
@@ -293,13 +293,14 @@ describe('[T016][FR-003] delete (US1 scenario 3)', () => {
     expect((await m.app.profiles.list()).map((p) => p.displayName)).toEqual(['Me']);
   });
 
-  it('a deleted profile offers only "Erase permanently…" (no switch, rename or export)', async () => {
+  it('a deleted profile offers Restore and "Erase permanently…" (no switch, rename or export)', async () => {
     const m = await makeApp('Bo');
     const user = await openDelete(m);
     await user.click(within(dialog()).getByRole('button', { name: 'Delete profile' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     const section = (await findDeletedSection());
     expect(within(section).getByRole('button', { name: /^Erase permanently…/ })).toBeTruthy();
+    expect(within(section).getByRole('button', { name: 'Restore Bo' })).toBeTruthy();
     expect(within(section).queryByRole('button', { name: /^(Switch|Rename|Export)/ })).toBeNull();
     expect(screen.getAllByRole('button', { name: /^Erase permanently…/ })).toHaveLength(1);
   });
@@ -427,16 +428,12 @@ describe('[T016][FR-004] import', () => {
     return f;
   };
 
-  it('has an "Import a profile file" button, a file input, and the mode choice (same profile is the default)', async () => {
+  it('has an "Import a profile file" button and a file input, and NO mode radios before a file is chosen (T016c)', async () => {
     const { app } = await makeApp();
     const { container } = await renderScreen(app);
     expect(btn('Import a profile file')).toBeTruthy();
     expect(fileInput(container)).toBeTruthy();
-    const same = screen.getByRole('radio', { name: 'Keep it as the same profile' }) as HTMLInputElement;
-    const copy = screen.getByRole('radio', { name: 'Import as a new profile' }) as HTMLInputElement;
-    expect(same.checked).toBe(true);
-    expect(copy.checked).toBe(false);
-    expect(same.name).toBe(copy.name);
+    expect(screen.queryAllByRole('radio')).toHaveLength(0);
   });
 
   it('refuses a file over 50 MB with a plain message and never reads it', async () => {
@@ -466,13 +463,13 @@ describe('[T016][FR-004] import', () => {
     expect(await app.profiles.list()).toHaveLength(1);
   });
 
-  it('a new profile id previews as "Add this profile", with counts as plain sentences naming kinds', async () => {
+  it('a new profile id previews as "Add Imported Ivy", with counts as plain sentences naming kinds', async () => {
     const { app } = await makeApp();
     const { container } = await renderScreen(app);
     pick(container, mkFile(jsonText(imported())).file);
     const d = await screen.findByRole('dialog');
     const t = norm(d.textContent);
-    expect(t).toContain('Add this profile');
+    expect(within(d).getByRole('heading', { name: 'Add Imported Ivy' })).toBeTruthy();
     expect(t).toContain('2 paths');
     expect(t).toContain('4 path steps');
     expect(t).not.toContain('pathItems');
@@ -501,18 +498,18 @@ describe('[T016][FR-004] import', () => {
     expect(within(d).queryByRole('checkbox')).toBeNull();
   });
 
-  it('"Import as a new profile" previews as "Copy as a new profile", offers the settings checkbox, and applies mode copy', async () => {
+  it('"Import as a separate copy instead" previews as "Copy Imported Ivy as a new profile", offers the settings checkbox, and applies mode copy', async () => {
     const user = userEvent.setup();
     const { app } = await makeApp();
     const { container } = await renderScreen(app);
     const apply = vi.spyOn(app.profiles, 'applyImport');
-    await user.click(screen.getByRole('radio', { name: 'Import as a new profile' }));
     pick(container, mkFile(jsonText(imported())).file);
     const d = await screen.findByRole('dialog');
-    expect(norm(d.textContent)).toContain('Copy as a new profile');
+    await user.click(within(d).getByRole('button', { name: 'Import as a separate copy instead' }));
+    expect(await within(d).findByRole('heading', { name: 'Copy Imported Ivy as a new profile' })).toBeTruthy();
     expect(within(d).getByRole('checkbox', { name: 'Apply settings from this file' })).toBeTruthy();
     await user.click(within(d).getByRole('button', { name: 'Import' }));
-    await screen.findByText('Import finished.');
+    await screen.findByText(/^Import finished: /);
     expect(apply).toHaveBeenCalledTimes(1);
     expect(apply.mock.calls[0]![1]).toBe('copy');
     expect((await app.profiles.list()).filter((p) => p.displayName === 'Imported Ivy')).toHaveLength(1);
@@ -528,7 +525,7 @@ describe('[T016][FR-004] import', () => {
     const d = await screen.findByRole('dialog');
     await user.click(within(d).getByRole('checkbox', { name: 'Apply settings from this file' }));
     await user.click(within(d).getByRole('button', { name: 'Import' }));
-    const msg = await screen.findByText('Import finished.');
+    const msg = await screen.findByText(/^Import finished: /);
     expect(msg.closest('[role="status"]') ?? msg.getAttribute('role')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(apply).toHaveBeenCalledTimes(1);
@@ -543,7 +540,7 @@ describe('[T016][FR-004] import', () => {
     const apply = vi.spyOn(app.profiles, 'applyImport');
     pick(container, mkFile(body).file);
     await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Import' }));
-    await screen.findByText('Import finished.');
+    await screen.findByText(/^Import finished: /);
     expect(Boolean((apply.mock.calls[0]![2] as { applySettings?: boolean } | undefined)?.applySettings)).toBe(false);
   });
 
@@ -589,7 +586,7 @@ describe('[T016][FR-018] privacy: no network during export or import', () => {
     await user.keyboard('{Escape}');
     pick(container, mkFile(body).file);
     await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Import' }));
-    await screen.findByText('Import finished.');
+    await screen.findByText(/^Import finished: /);
 
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(xhrOpen).not.toHaveBeenCalled();
@@ -769,16 +766,17 @@ describe('[T016][FR-001] focus after row actions (WCAG 2.4.3)', () => {
     await waitFor(() => expect(document.activeElement).toBe(msg));
   });
 
-  it('after adding a profile, focus is on the status message "Now using Dee."', async () => {
+  it('after adding a profile, the status says to choose the instrument below and focus moves to the picker heading (T016d)', async () => {
     const user = userEvent.setup();
     const { app } = await makeApp();
     await renderScreen(app);
     await user.type(screen.getByLabelText('Profile name'), 'Dee');
     await user.click(btn('Add profile'));
-    const msg = await screen.findByText('Now using Dee.');
-    expect(msg.getAttribute('tabindex')).toBe('-1');
+    const msg = await screen.findByText(/^Now using Dee./);
+    expect(norm(msg.textContent)).toBe("Now using Dee. Choose Dee's instrument below.");
     expect(msg.closest('[role="status"]')).toBeTruthy();
-    await waitFor(() => expect(document.activeElement).toBe(msg));
+    const h = await screen.findByRole('heading', { name: 'What do you play?' });
+    await waitFor(() => expect(document.activeElement).toBe(h));
   });
 });
 
@@ -900,7 +898,7 @@ describe('[T016][FR-004] import dialog and the service cache', () => {
     const d = screen.getByRole('dialog');
     expect(norm(d.textContent)).toContain('Restore');
     await user.click(within(d).getByRole('button', { name: 'Import' }));
-    await screen.findByText('Import finished.');
+    await screen.findByText(/^Import finished: /);
     expect(apply).toHaveBeenCalledTimes(1);
     expect(apply.mock.calls[0]![0]).toBe(body);
   });
@@ -1011,7 +1009,485 @@ describe('[T016][FR-004] after apply, the service cache is discarded', () => {
   it('a successful apply calls discardImportCache too', async () => {
     const { discard, d, user } = await previewOpen();
     await user.click(within(d).getByRole('button', { name: 'Import' }));
-    await screen.findByText('Import finished.');
+    await screen.findByText(/^Import finished: /);
+    expect(discard).toHaveBeenCalled();
+  });
+});
+
+/* ---------------------------------------------------------------------------------------------
+ * Loop D (spec Clarifications 2026-12-18): T016b Restore, T016c import preview redesign, T016d defects.
+ * ------------------------------------------------------------------------------------------- */
+const KIND_LIST = ['profile', 'settings', 'instruments', 'attempts', 'lesson progress', 'gear', 'onboarding answers', 'paths', 'path steps', 'packs'] as const;
+const zeroKinds = () => Object.fromEntries(KIND_LIST.map((k) => [k, 0])) as Record<(typeof KIND_LIST)[number], number>;
+const importCard = () => screen.getByRole('region', { name: 'Import a profile' });
+const polite = (d: HTMLElement) => d.querySelector('[aria-live="polite"]') as HTMLElement | null;
+/** A Bo profile exported, then (optionally) deleted: the file a user would restore from. */
+async function boFile(opts: { deleteIt?: boolean } = {}) {
+  const m = await makeApp('Bo');
+  const body = await exportText(m.app, m.made['Bo']!);
+  if (opts.deleteIt) await m.app.profiles.delete(m.made['Bo']!);
+  return { ...m, body };
+}
+const importedFile = () => {
+  const f = validFileV2();
+  f.pathItems.push({ ...f.pathItems[1], id: uid(0x73), orderKey: 'q', reason: 'Extra' });
+  return f;
+};
+
+describe('[T016b][FR-003] Restore a deleted profile', () => {
+  async function withDeletedBo() {
+    const m = await makeApp('Bo');
+    await m.app.profiles.delete(m.made['Bo']!);
+    const user = userEvent.setup();
+    await renderScreen(m.app);
+    const section = await findDeletedSection();
+    return { ...m, user, section };
+  }
+
+  it('each deleted row has a "Restore Bo" button', async () => {
+    const { section } = await withDeletedBo();
+    expect(within(section).getByRole('button', { name: 'Restore Bo' })).toBeTruthy();
+  });
+
+  it('Restore moves the profile back to the live list and says "Bo is back."', async () => {
+    const { app, made, user, section } = await withDeletedBo();
+    await user.click(within(section).getByRole('button', { name: 'Restore Bo' }));
+    const msg = await screen.findByText('Bo is back.');
+    expect(msg.closest('[role="status"]') ?? msg.getAttribute('role')).toBeTruthy();
+    expect(within(rowOf('Bo')).getByRole('button', { name: 'Switch to Bo' })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('region', { name: /Deleted profiles/ })).toBeNull());
+    expect((await app.profiles.list()).map((p) => p.id)).toContain(made['Bo']);
+    expect(app.getState().profile!.displayName).toBe('Me'); // Restore does not switch
+  });
+
+  it('focus moves to the restored row\'s "Switch to Bo" button', async () => {
+    const { user, section } = await withDeletedBo();
+    await user.click(within(section).getByRole('button', { name: 'Restore Bo' }));
+    await screen.findByText('Bo is back.');
+    await waitFor(() => expect(document.activeElement).toBe(within(rowOf('Bo')).getByRole('button', { name: 'Switch to Bo' })));
+  });
+
+  it('the delete dialog says the profile is hidden, not erased and can be restored from "Deleted profiles"', async () => {
+    const m = await makeApp('Bo');
+    const user = userEvent.setup();
+    await renderScreen(m.app);
+    await user.click(within(rowOf('Bo')).getByRole('button', { name: /^Delete/ }));
+    const t = norm(dialog().textContent);
+    for (const s of ['hidden, not erased', 'You can restore it from', 'Deleted profiles', 'Erase permanently']) expect(t, s).toContain(s);
+  });
+});
+
+describe('[T016c][FR-004] import preview redesign (file first)', () => {
+  it('opens as "Restore Bo" when the profile is live on this device', async () => {
+    const { app, body } = await boFile();
+    const { container } = await renderScreen(app);
+    pick(container, mkFile(body).file);
+    const d = await screen.findByRole('dialog');
+    expect(within(d).getByRole('heading', { name: 'Restore Bo' })).toBeTruthy();
+    expect(within(d).queryAllByRole('radio')).toHaveLength(0);
+  });
+
+  it('opens as "Restore Bo" when the profile is on this device but deleted', async () => {
+    const { app, body } = await boFile({ deleteIt: true });
+    const { container } = await renderScreen(app);
+    pick(container, mkFile(body).file);
+    expect(await screen.findByRole('heading', { name: 'Restore Bo' })).toBeTruthy();
+  });
+
+  it('opens as "Add Imported Ivy" when the profile is not on this device, and shows the export date as a local date', async () => {
+    const { app } = await makeApp();
+    const { container } = await renderScreen(app);
+    pick(container, mkFile(jsonText(importedFile())).file);
+    const d = await screen.findByRole('dialog');
+    expect(within(d).getByRole('heading', { name: 'Add Imported Ivy' })).toBeTruthy();
+    // fixture exportedAt = 2026-11-22T12:01:00.000Z (its HLC's physical time)
+    expect(norm(d.textContent)).toContain(new Date(Date.UTC(2026, 10, 22, 12, 1, 0)).toLocaleDateString());
+  });
+
+  it('the export date of a real export is the physical time of its exportedAt', async () => {
+    const { app, body } = await boFile();
+    const { container } = await renderScreen(app);
+    pick(container, mkFile(body).file);
+    const d = await screen.findByRole('dialog');
+    const wall = new Date(JSON.parse(body).exportedAt.slice(0, 24));
+    expect(norm(d.textContent)).toContain(wall.toLocaleDateString());
+  });
+
+  it('"Import as a separate copy instead" switches in place: new heading, recomputed counts, announced, no re-pick', async () => {
+    const user = userEvent.setup();
+    const { app } = await makeApp();
+    const { container } = await renderScreen(app);
+    const preview = vi.spyOn(app.profiles, 'previewImport');
+    const f = mkFile(jsonText(importedFile()));
+    pick(container, f.file);
+    const d = await screen.findByRole('dialog');
+    await user.click(within(d).getByRole('button', { name: 'Import as a separate copy instead' }));
+    expect(await within(d).findByRole('heading', { name: 'Copy Imported Ivy as a new profile' })).toBeTruthy();
+    expect(preview.mock.calls.some((c) => c[1] === 'copy')).toBe(true);
+    expect(f.read).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    const live = polite(d);
+    expect(live, 'a polite live region inside the dialog').toBeTruthy();
+    await waitFor(() => { expect(norm(live!.textContent)).toContain('2 paths'); expect(norm(live!.textContent)).toContain('4 path steps'); });
+  });
+
+  it('after switching to the copy view, Import applies mode "copy"', async () => {
+    const user = userEvent.setup();
+    const { app } = await makeApp();
+    const { container } = await renderScreen(app);
+    const apply = vi.spyOn(app.profiles, 'applyImport');
+    pick(container, mkFile(jsonText(importedFile())).file);
+    const d = await screen.findByRole('dialog');
+    await user.click(within(d).getByRole('button', { name: 'Import as a separate copy instead' }));
+    await within(d).findByRole('heading', { name: 'Copy Imported Ivy as a new profile' });
+    await user.click(within(d).getByRole('button', { name: 'Import' }));
+    await screen.findByText(/^Import finished: /);
+    expect(apply.mock.calls[0]![1]).toBe('copy');
+  });
+
+  it('"Back to Add Imported Ivy" returns to the derived mode', async () => {
+    const user = userEvent.setup();
+    const { app } = await makeApp();
+    const { container } = await renderScreen(app);
+    pick(container, mkFile(jsonText(importedFile())).file);
+    const d = await screen.findByRole('dialog');
+    await user.click(within(d).getByRole('button', { name: 'Import as a separate copy instead' }));
+    await user.click(await within(d).findByRole('button', { name: 'Back to Add Imported Ivy' }));
+    expect(await within(d).findByRole('heading', { name: 'Add Imported Ivy' })).toBeTruthy();
+    expect(within(d).getByRole('button', { name: 'Import as a separate copy instead' })).toBeTruthy();
+  });
+
+  it('"Back to Restore Bo" returns to restore', async () => {
+    const user = userEvent.setup();
+    const { app, body } = await boFile();
+    const { container } = await renderScreen(app);
+    pick(container, mkFile(body).file);
+    const d = await screen.findByRole('dialog');
+    await user.click(within(d).getByRole('button', { name: 'Import as a separate copy instead' }));
+    await user.click(await within(d).findByRole('button', { name: 'Back to Restore Bo' }));
+    expect(await within(d).findByRole('heading', { name: 'Restore Bo' })).toBeTruthy();
+  });
+
+  it('the settings checkbox is described by help text: restore wording', async () => {
+    const { app, body } = await boFile();
+    const { container } = await renderScreen(app);
+    pick(container, mkFile(body).file);
+    const d = await screen.findByRole('dialog');
+    const cb = within(d).getByRole('checkbox', { name: 'Apply settings from this file' });
+    const helpId = cb.getAttribute('aria-describedby');
+    expect(helpId).toBeTruthy();
+    expect(norm(document.getElementById(helpId!.split(' ')[0]!)!.textContent)).toContain(
+      "Replaces this profile's current settings with the ones in the file, field by field where the file is newer. Off keeps your current settings.",
+    );
+  });
+
+  it('the settings checkbox help text in the copy view says "Off gives the new profile default settings."', async () => {
+    const user = userEvent.setup();
+    const { app } = await makeApp();
+    const { container } = await renderScreen(app);
+    pick(container, mkFile(jsonText(importedFile())).file);
+    const d = await screen.findByRole('dialog');
+    expect(within(d).queryByRole('checkbox')).toBeNull(); // create: no toggle
+    await user.click(within(d).getByRole('button', { name: 'Import as a separate copy instead' }));
+    const cb = await within(d).findByRole('checkbox', { name: 'Apply settings from this file' });
+    expect(norm(document.getElementById(cb.getAttribute('aria-describedby')!.split(' ')[0]!)!.textContent)).toContain('Off gives the new profile default settings.');
+  });
+
+  it('toggling the checkbox recomputes the preview with applySettings and announces the counts', async () => {
+    const user = userEvent.setup();
+    const { app, body } = await boFile();
+    const { container } = await renderScreen(app);
+    const preview = vi.spyOn(app.profiles, 'previewImport');
+    pick(container, mkFile(body).file);
+    const d = await screen.findByRole('dialog');
+    await user.click(within(d).getByRole('checkbox', { name: 'Apply settings from this file' }));
+    await waitFor(() => expect(preview.mock.calls.some((c) => (c[2] as { applySettings?: boolean } | undefined)?.applySettings === true)).toBe(true));
+    await waitFor(() => expect(norm(polite(d)?.textContent).trim()).not.toBe(''));
+  });
+
+  it('uses plain wording for removals and updates', async () => {
+    const { app, body } = await boFile();
+    const { container } = await renderScreen(app);
+    vi.spyOn(app.profiles, 'previewImport').mockResolvedValue({
+      ok: true,
+      preview: {
+        mode: 'restore', hasSettings: true, settingsChoice: true,
+        counts: { added: 0, restored: 0, updated: 2, hidden: 1, unchanged: 3 },
+        byKind: {
+          added: zeroKinds(), restored: zeroKinds(), unchanged: { ...zeroKinds(), 'path steps': 3 },
+          updated: { ...zeroKinds(), paths: 2 }, hidden: { ...zeroKinds(), gear: 1 },
+        },
+      },
+    } as never);
+    pick(container, mkFile(body).file);
+    const t = norm((await screen.findByRole('dialog')).textContent);
+    expect(t).toContain('Will be removed here, because they were deleted on the device the file came from');
+    expect(t).toContain('Will be updated with newer changes from the file');
+  });
+});
+
+describe('[T016c][FR-004] result messages name the profile', () => {
+  it('restore: "Import finished: Bo restored."', async () => {
+    const user = userEvent.setup();
+    const { app, body } = await boFile();
+    const { container } = await renderScreen(app);
+    pick(container, mkFile(body).file);
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Import' }));
+    const msg = await screen.findByText('Import finished: Bo restored.');
+    expect(msg.closest('[role="status"]') ?? msg.getAttribute('role')).toBeTruthy();
+  });
+
+  it('add: the two highest "added" kinds, ties in preview kind order (fixture: 4 path steps; gear and paths tie at 2, gear first)', async () => {
+    const user = userEvent.setup();
+    const { app } = await makeApp();
+    const { container } = await renderScreen(app);
+    pick(container, mkFile(jsonText(importedFile())).file);
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Import' }));
+    expect(await screen.findByText('Import finished: Imported Ivy added, with 4 path steps and 2 gear.')).toBeTruthy();
+  });
+
+  it('copy: "Import finished: <name> added, with 4 path steps and 2 gear."', async () => {
+    const user = userEvent.setup();
+    const { app } = await makeApp();
+    const { container } = await renderScreen(app);
+    pick(container, mkFile(jsonText(importedFile())).file);
+    const d = await screen.findByRole('dialog');
+    await user.click(within(d).getByRole('button', { name: 'Import as a separate copy instead' }));
+    await within(d).findByRole('heading', { name: /^Copy / });
+    await user.click(within(d).getByRole('button', { name: 'Import' }));
+    expect(await screen.findByText(/^Import finished: .+ added, with 4 path steps and 2 gear\.$/)).toBeTruthy();
+  });
+});
+
+describe('[T016d][FR-004] import errors live inside the import card', () => {
+  it('a refused (over 50 MB) file shows its reason in the card as role=alert, not in the page-top status', async () => {
+    const { app } = await makeApp();
+    const { container } = await renderScreen(app);
+    pick(container, mkFile('{}', 'big.json', 60 * 1024 * 1024).file);
+    const alert = await within(importCard()).findByRole('alert');
+    expect(norm(alert.textContent)).toContain('50 MB');
+    expect([...document.querySelectorAll('[role="status"]')].some((e) => (e.textContent ?? '').includes('50 MB'))).toBe(false);
+  });
+
+  it('an invalid file shows the service reason in the card as role=alert, not in the status', async () => {
+    const { app } = await makeApp();
+    const { container } = await renderScreen(app);
+    const bad = '{ this is not json';
+    const expected = await app.profiles.previewImport(bad, 'create');
+    pick(container, mkFile(bad).file);
+    const alert = await within(importCard()).findByRole('alert');
+    expect(norm(alert.textContent)).toContain(norm((expected as { reason: string }).reason));
+    expect([...document.querySelectorAll('[role="status"]')].some((e) => (e.textContent ?? '').includes(norm((expected as { reason: string }).reason)))).toBe(false);
+  });
+
+  it('the error clears when the next file is picked', async () => {
+    const { app, body } = await boFile();
+    const { container } = await renderScreen(app);
+    pick(container, mkFile('{ nope').file);
+    await within(importCard()).findByRole('alert');
+    pick(container, mkFile(body).file);
+    await screen.findByRole('dialog');
+    expect(within(importCard()).queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('[T016d][FR-001][FR-003][FR-018] defects', () => {
+  it('after download the status honestly says the browser is saving the file (the anchor\'s download name)', async () => {
+    let name = '';
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, writable: true, value: vi.fn(() => 'blob:x') });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { name = this.download; });
+    const user = userEvent.setup();
+    const { app } = await makeApp('Bo');
+    await renderScreen(app);
+    await user.click(within(rowOf('Bo')).getByRole('button', { name: /^Export/ }));
+    await user.click(within(dialog()).getByRole('button', { name: 'Download file' }));
+    const msg = await screen.findByText(/^Your browser is saving /);
+    expect(name).not.toBe('');
+    expect(norm(msg.textContent)).toBe(`Your browser is saving ${name}. Check your downloads.`);
+    expect(liveText()).not.toMatch(/Saved/);
+  });
+
+  it('deleting the ACTIVE profile: status says it is hidden, not erased and which profile is now in use', async () => {
+    const user = userEvent.setup();
+    const { app } = await makeApp('Bo');
+    await renderScreen(app);
+    await user.click(within(rowOf('Me')).getByRole('button', { name: /^Delete/ }));
+    await user.click(within(dialog()).getByRole('button', { name: 'Delete profile' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(liveText()).toContain('Me is hidden, not erased.'));
+    expect(liveText()).toContain('Now using Bo.');
+    expect(app.getState().profile!.displayName).toBe('Bo');
+  });
+
+  it('deleting the LAST profile creates a new profile named "Me" in the live list', async () => {
+    const user = userEvent.setup();
+    const { app, meId } = await makeApp();
+    await renderScreen(app);
+    await user.click(within(rowOf('Me')).getByRole('button', { name: /^Delete/ }));
+    await user.click(within(dialog()).getByRole('button', { name: 'Delete profile' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(async () => {
+      const live = await app.profiles.list();
+      expect(live).toHaveLength(1);
+      expect(live[0]!.displayName).toBe('Me');
+      expect(live[0]!.id).not.toBe(meId);
+    });
+    expect(within(rowOf('Me')).getByRole('button', { name: /^Rename/ })).toBeTruthy();
+  });
+
+  it('erasing the last profile after deleting it keeps a live profile in the list (never empty)', async () => {
+    const user = userEvent.setup();
+    const { app } = await makeApp();
+    await renderScreen(app);
+    await user.click(within(rowOf('Me')).getByRole('button', { name: /^Delete/ }));
+    await user.click(within(dialog()).getByRole('button', { name: 'Delete profile' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await user.click(within(await findDeletedSection()).getByRole('button', { name: /^Erase permanently…/ }));
+    await user.click(within(dialog()).getByRole('button', { name: 'Continue' }));
+    await user.click(within(dialog()).getByRole('button', { name: 'Erase permanently' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await app.profiles.listDeleted()).toHaveLength(0);
+    expect(await app.profiles.list()).toHaveLength(1);
+    await waitFor(() => expect(within(rowOf('Me')).getByRole('button', { name: /^Rename/ })).toBeTruthy());
+  });
+
+  it('service: erasing the only live profile creates a new one (FR-003)', async () => {
+    const { app, meId } = await makeApp();
+    expect((await app.profiles.erase(meId)).ok).toBe(true);
+    const live = await app.profiles.list();
+    expect(live).toHaveLength(1);
+    expect(live[0]!.id).not.toBe(meId);
+  });
+});
+
+/* ---------------------------------------------------------------------------------------------
+ * Loop D gate findings, round 2.
+ * ------------------------------------------------------------------------------------------- */
+describe('[T016d][US1] picker focus when the picker mounts late', () => {
+  async function addDee(hold: 'list' | 'switch') {
+    const user = userEvent.setup();
+    const { app } = await makeApp();
+    await renderScreen(app);
+    const gate = deferred<void>();
+    if (hold === 'list') {
+      const real = app.profiles.list.bind(app.profiles);
+      vi.spyOn(app.profiles, 'list').mockImplementation(async () => { await gate.promise; return real(); });
+    } else {
+      const real = app.profiles.switchTo.bind(app.profiles);
+      vi.spyOn(app.profiles, 'switchTo').mockImplementation(async (id) => { const r = await real(id); await gate.promise; return r; });
+    }
+    await user.type(screen.getByLabelText('Profile name'), 'Dee');
+    await user.click(btn('Add profile'));
+    await settle();
+    gate.resolve();
+    return { app };
+  }
+
+  it.each(['list', 'switch'] as const)('after Add with a slow %s step, focus ends on the "What do you play?" heading', async (hold) => {
+    await addDee(hold);
+    const h = await screen.findByRole('heading', { name: 'What do you play?' });
+    await waitFor(() => expect(document.activeElement).toBe(h));
+    await settle();
+    expect(document.activeElement).toBe(h);
+  });
+});
+
+describe('[T016b] restore: focus intent does not outlive a failed reload', () => {
+  it('after a failed list reload, a later re-render does not pull focus to the restored profile\'s Switch button', async () => {
+    const user = userEvent.setup();
+    const m = await makeApp('Bo');
+    await m.app.profiles.delete(m.made['Bo']!);
+    await renderScreen(m.app);
+    const section = await findDeletedSection();
+    vi.spyOn(m.app.profiles, 'list').mockRejectedValueOnce(new Error('reload failed'));
+    await user.click(within(section).getByRole('button', { name: 'Restore Bo' }));
+    await settle();
+    // restore itself succeeded; the screen could not reload its list
+    expect((await m.app.profiles.list()).map((p) => p.displayName)).toContain('Bo');
+    btn('Add profile').focus();
+    // a later successful action re-renders the list (now with Bo's Switch button)
+    const row = rowOf('Me');
+    await user.click(within(row).getByRole('button', { name: /^Rename/ }));
+    await user.type(within(row).getByRole('textbox'), 'a');
+    await user.click(within(row).getByRole('button', { name: 'Save' }));
+    await waitFor(async () => expect((await m.app.profiles.list()).map((p) => p.displayName)).toContain('Mea'));
+    await settle();
+    const bosSwitch = screen.queryByRole('button', { name: 'Switch to Bo' });
+    if (bosSwitch) expect(document.activeElement).not.toBe(bosSwitch);
+  });
+});
+
+describe('[T016c] copy toggle follows the landed preview; settings choice does not leak across modes', () => {
+  it('the toggle still reads "Import as a separate copy instead" while the copy preview is pending, then flips', async () => {
+    const user = userEvent.setup();
+    const { app } = await makeApp();
+    const { container } = await renderScreen(app);
+    const gate = deferred<void>();
+    const real = app.profiles.previewImport.bind(app.profiles);
+    vi.spyOn(app.profiles, 'previewImport').mockImplementation(async (t, mode, o) => { if (mode === 'copy') await gate.promise; return real(t, mode, o); });
+    pick(container, mkFile(jsonText(importedFile())).file);
+    const d = await screen.findByRole('dialog');
+    await user.click(within(d).getByRole('button', { name: 'Import as a separate copy instead' }));
+    await settle();
+    expect(within(d).getByRole('button', { name: 'Import as a separate copy instead' })).toBeTruthy();
+    expect(within(d).queryByRole('button', { name: /^Back to / })).toBeNull();
+    gate.resolve();
+    expect(await within(d).findByRole('button', { name: 'Back to Add Imported Ivy' })).toBeTruthy();
+  });
+
+  it('a failed copy preview shows its reason in the import card', async () => {
+    const user = userEvent.setup();
+    const { app } = await makeApp();
+    const { container } = await renderScreen(app);
+    const real = app.profiles.previewImport.bind(app.profiles);
+    vi.spyOn(app.profiles, 'previewImport').mockImplementation(async (t, mode, o) => (mode === 'copy' ? { ok: false, reason: 'Copy failed here.' } : real(t, mode, o)));
+    pick(container, mkFile(jsonText(importedFile())).file);
+    const d = await screen.findByRole('dialog');
+    await user.click(within(d).getByRole('button', { name: 'Import as a separate copy instead' }));
+    expect(await within(importCard()).findByText(/Copy failed here\./)).toBeTruthy();
+  });
+
+  it('ticking "Apply settings" in the copy view, then going back to Add, imports as create without applySettings', async () => {
+    const user = userEvent.setup();
+    const { app } = await makeApp();
+    const { container } = await renderScreen(app);
+    const preview = vi.spyOn(app.profiles, 'previewImport');
+    const apply = vi.spyOn(app.profiles, 'applyImport');
+    pick(container, mkFile(jsonText(importedFile())).file);
+    const d = await screen.findByRole('dialog');
+    await user.click(within(d).getByRole('button', { name: 'Import as a separate copy instead' }));
+    await user.click(await within(d).findByRole('checkbox', { name: 'Apply settings from this file' }));
+    await user.click(await within(d).findByRole('button', { name: 'Back to Add Imported Ivy' }));
+    await within(d).findByRole('heading', { name: 'Add Imported Ivy' });
+    await waitFor(() => expect(preview.mock.calls.at(-1)![1]).not.toBe('copy'));
+    const last = preview.mock.calls.at(-1)!;
+    expect(['create', 'same']).toContain(last[1]);
+    expect(Boolean((last[2] as { applySettings?: boolean } | undefined)?.applySettings)).toBe(false);
+    await user.click(within(d).getByRole('button', { name: 'Import' }));
+    await screen.findByText(/^Import finished: /);
+    expect(apply.mock.calls[0]![1]).toBe('create');
+    expect(Boolean((apply.mock.calls[0]![2] as { applySettings?: boolean } | undefined)?.applySettings)).toBe(false);
+  });
+});
+
+describe('[T016b][FR-018] deleted-profiles note wording; refused picks drop the cache', () => {
+  it('the "Deleted profiles" note says what Restore brings back, and not "with everything in it"', async () => {
+    const m = await makeApp('Bo');
+    await m.app.profiles.delete(m.made['Bo']!);
+    await renderScreen(m.app);
+    const t = norm((await findDeletedSection()).textContent);
+    expect(t).toContain('Restore brings it back as it was when you deleted it');
+    expect(t).toContain('Records you deleted yourself stay deleted');
+    expect(t).not.toContain('with everything in it');
+  });
+
+  it('a refused (over 50 MB) pick calls discardImportCache', async () => {
+    const { app } = await makeApp();
+    const discard = spyDiscard(app);
+    const { container } = await renderScreen(app);
+    pick(container, mkFile('{}', 'big.json', 60 * 1024 * 1024).file);
+    await within(importCard()).findByRole('alert');
     expect(discard).toHaveBeenCalled();
   });
 });

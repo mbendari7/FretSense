@@ -45,6 +45,12 @@ export interface ProfileService {
   delete(id: string): Promise<Result<{ activeId: string }>>;
   /** Removes every record of the profile from every store and meta (FR-003, SC-009). */
   erase(id: string): Promise<Result<{ activeId: string }>>;
+  /**
+   * Un-deletes a deleted profile (FR-003, T016b): the profile record and every record the profile delete
+   * hid (`deletedBy: 'profile'`), in one write with fresh stamps. Records the user deleted stay deleted (R3).
+   * Does not switch profile.
+   */
+  restore(id: string): Promise<Result>;
   /** Profile export v2 (FR-004): read-only, after every queued save has landed. */
   exportProfile(id: string): Promise<Result<{ file: ProfileExportV2; text: string }>>;
   /** What an import would do, in counts by kind; writes nothing (FR-004, 001 FR-066a). */
@@ -73,6 +79,9 @@ export interface ProfileImportPreview {
   readonly hasSettings: boolean;
   /** Whether "Apply settings from this file" is a real choice: the file has settings and the mode is restore or copy. */
   readonly settingsChoice: boolean;
+  /** The file's own profile name and export time (wall ms of `exportedAt`), for the preview heading (T016c). */
+  readonly profileName: string;
+  readonly exportedAtMs: number;
   readonly counts: Record<ImportChange, number>;
   readonly byKind: Record<ImportChange, Record<ProfileImportKind, number>>;
 }
@@ -203,6 +212,24 @@ export function createProfileService({ session, repo, ids, hasher, clock, builtI
   /** Puts the writer ids and active profile back as they were (the HLC keeps moving forward). */
   function restore(before: DeviceMeta): void {
     session.setMeta(withActive({ ...session.getMeta(), writerIds: before.writerIds }, before.activeLocalProfileId));
+  }
+
+  /** FR-003 Restore, inside the queue: writer id if missing, one write of every profile-hidden record. */
+  async function restoreInQueue(p: LocalProfileRecord, before: DeviceMeta): Promise<void> {
+    const id = p.id;
+    // A writer id for the stamps: delete keeps it, but an older device's tombstone may lack one.
+    if (!before.writerIds[id]) session.setMeta({ ...session.getMeta(), writerIds: { ...session.getMeta().writerIds, [id]: ids.uuid() } });
+    const data = await repo.loadProfile(id);
+    const ops: WriteOp[] = [];
+    const back = (store: StoreName, r: Common & { deletedBy?: unknown }) => {
+      if (!r.deleted || r.deletedBy !== 'profile') return; // the user's own deletions stay (R3)
+      const { deletedBy: _why, ...rest } = r;
+      ops.push({ store, record: { ...rest, deleted: false, updated: session.stamp(id) } } as WriteOp);
+    };
+    back('localProfiles', p);
+    if (data) for (const st of RECORD_STORES) if (st !== 'localProfiles') for (const rec of recordsOf(data, st)) back(st, rec);
+    await repo.write(ops, session.getMeta());
+    session.reopenProfile(id);
   }
 
   /** Nothing of an erased profile may stay on screen, where a later save could write it back (privacy). */
@@ -352,6 +379,28 @@ export function createProfileService({ session, repo, ids, hasher, clock, builtI
       return { ok: true, activeId: session.getMeta().activeLocalProfileId ?? session.getState().profile!.id };
     },
 
+    async restore(id) {
+      let refused: string | undefined;
+      try {
+        await session.commit(async () => {
+          const before = session.getMeta();
+          const p = (await repo.listProfiles()).find((x) => x.id === id);
+          if (!p) { refused = 'That profile isn’t on this device.'; return; }
+          if (!p.deleted) { refused = 'That profile isn’t deleted.'; return; }
+          // Every step after a meta change rolls back on failure (code-reviewer T016a-d r1 #3).
+          try {
+            await restoreInQueue(p, before);
+          } catch (e) {
+            restore(before);
+            throw e;
+          }
+        });
+      } catch {
+        return fail('Couldn’t restore the profile. Nothing was changed. Try again.');
+      }
+      return refused ? fail(refused) : { ok: true };
+    },
+
     async erase(id) {
       lastChecked = undefined; // nor an erase (SC-009 spirit)
       const p = (await repo.listProfiles()).find((x) => x.id === id);
@@ -412,7 +461,7 @@ export function createProfileService({ session, repo, ids, hasher, clock, builtI
           // A dry run: placeholder stamps, no meta change, no ids drawn.
           const planned = await plan(data, mode, pid, () => data.exportedAt, true, !!opts.applySettings);
           if (!planned.ok) return planned;
-          return { ok: true, preview: tallyOf(mode, planned.tally, !!data.profileSettings) };
+          return { ok: true, preview: tallyOf(mode, planned.tally, data) };
         });
       } catch {
         return fail('The file couldn’t be read as a FretSense export. Nothing was changed.');
@@ -620,7 +669,8 @@ export function createProfileService({ session, repo, ids, hasher, clock, builtI
     return { ok: true, ops, tally };
   }
 
-  function tallyOf(mode: ResolvedImportMode, tally: ImportPlan['tally'], hasSettings: boolean): ProfileImportPreview {
+  function tallyOf(mode: ResolvedImportMode, tally: ImportPlan['tally'], d: ProfileExportV2): ProfileImportPreview {
+    const hasSettings = !!d.profileSettings;
     const kinds = Object.values(KIND_OF);
     const counts = Object.fromEntries(CHANGES.map((c) => [c, 0])) as Record<ImportChange, number>;
     const byKind = Object.fromEntries(CHANGES.map((c) => [c, Object.fromEntries(kinds.map((k) => [k, 0]))])) as ProfileImportPreview['byKind'];
@@ -628,6 +678,9 @@ export function createProfileService({ session, repo, ids, hasher, clock, builtI
       counts[c]++;
       byKind[c][k]++;
     }
-    return { mode, hasSettings, settingsChoice: hasSettings && mode !== 'create', counts, byKind };
+    return {
+      mode, hasSettings, settingsChoice: hasSettings && mode !== 'create', counts, byKind,
+      profileName: d.localProfile.displayName, exportedAtMs: parseHlc(d.exportedAt)?.wall ?? 0,
+    };
   }
 }
